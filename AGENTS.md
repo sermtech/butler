@@ -157,7 +157,7 @@ Add the row in the same commit that adds the spec. Status is as of 2026-10-02;
 | `proactive.md` | BUILT P1-P5 (real-world checks open, backlog) | 475-499 | Section 0: the owner's 2026-10-06 rulings (held morning speech, prechecks reopened); `.references/personal-agents-2026.md` is its evidence |
 | `messaging.md` | BUILT M1-M9, T1-T3; review fixes 6.5 in progress | 500-539, 560-563, 586-612 | A PORT of an earlier prototype's WhatsApp (`.references/prototype-whatsapp.md`) plus guest replies with no tools (6.1); built between `proactive.md` P2 and P3 |
 | `desktop-app.md` | BUILT D1-D5 (installs and AC-555 open) | 540-559 | Section 3: trust by LISTENER, not peer address, once tailscale serve exists; reverses No desktop UI for the Tauri shell only |
-| `parallel-same-project.md` | PROPOSAL | 564-585 | Section 1: the limit is already a setting; what breaks above 1; shared folder by default, a worktree per new agent on request |
+| `parallel-same-project.md` | PART BUILT 2026-11-20 (564-567, 574) | 564-585 | Section 0a: owner rulings (full project refuses, nothing stopped; runs take a free slot); worktree option (S4) not built |
 | `rich-chat.md` | BUILT (owner rulings in section 0) | 613-640 | Section 0: narrowly reverses AC-94's "NEVER img" (sources only from Butler's artifact route) and extends FE-4 for the chat only |
 | `butler-help.md` | BUILT | 641-656 | BH-1: a short index always, details from `butler_help`; BH-3: a feature the table does not name is a test failure |
 | `recipe-tools.md` | BUILT | 657-670 | RT-3: `recipe_propose` is the schedule proposal with a `kind`, one per conversation of either kind; skills untouched (owner) |
@@ -171,6 +171,10 @@ Add the row in the same commit that adds the spec. Status is as of 2026-10-02;
 | `chat-model.md` | BUILT 2026-10-29 | 780-788 (789 reserved) | Section 2: one rule (a chat has its own model or follows its agent's default) |
 | `agent-and-terminal-settings.md` | BUILT 2026-10-29 | 790-798 (799 reserved) | Section 2: chat agents and terminals are switched on in Settings; section 5: SW-D1..SW-D3 |
 | `wake-words.md` | BUILT 2026-10-29 (not yet on the Mac mini) | 800-809 | Section 1: the turn starts at the wake fire (`lookback`); section 2: one setting per wake word |
+| `live-translator.md` | BUILT v1 2026-11-25 on the desk (daemon b43c578, page a4f6f9e); phone checks owed (AC-839, 840, 843, 845, 847); not on the laptop yet | 824-847 (848-851 reserved) | Section 18.0: owner rulings R12-R15; 18.6: build contracts and the change log 18.6.12; 18.3 replaces the first proposal's criteria |
+| `chat-titles.md` | BUILT 2026-11-06 | 860-866 (867-869 reserved) | Section 0: reverses "do not add `title`" narrowly (`autoTitle`, written once by the router model) |
+| `open-folder.md` | BUILT 2026-11-06 | 870-874 (875-879 reserved) | OF-2: the route names a project ROW, never a path; the window opens on the daemon's screen |
+| `command-palette.md` | BUILT 2026-11-10 | 880-895 (896-899 reserved) | Section 0: every row is already served (chat `?q=`, recipes); CP-6 Enter loads a recipe, CP-10 the Search row opens the palette (sidebar no longer filters) |
 | `e2e-journeys.md` | AUDIT | -- | Evidence, not criteria |
 | `reflex-serving.md`, `bench-tts.md` | PROBE LOGS | -- | Historical evidence, not rules |
 

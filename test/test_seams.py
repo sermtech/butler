@@ -377,7 +377,11 @@ def test_the_contract_file_explains_no_engine_internals():
 # the order the settings page presents. Encoded here rather than only in
 # settings.py so that a reshuffle has to be deliberate: the sequence IS the
 # organising idea, and a dict literal is easy to reorder by accident.
-STAGE_ORDER = ["listen", "stt", "turn", "brain", "harness", "tts", "look",
+STAGE_ORDER = ["listen", "stt", "turn", "brain", "harness", "tts",
+               # The interpreter screen (docs/live-translator.md 18.6.1): not
+               # a stage, under Voice right after Speech.
+               "translator",
+               "look",
                # Who Butler is (docs/identity-memory.md 4.1, AC-370): not a
                # stage of the audio path, so it sits after them, unstaged.
                "identity",

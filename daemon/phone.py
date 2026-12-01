@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daemon import childproc, ports
-from daemon.chats import is_guest_chat
+from daemon.chats import is_guest_chat, is_translator_chat
 
 # Windows only, and 0 elsewhere so the kwarg is always legal: ffmpeg is a
 # console program, and a daemon without a console would get one ALLOCATED.
@@ -626,10 +626,12 @@ class PhoneTurns:
             raise LookupError("this Butler has no root project to answer in")
         # The newest root chat that is not a GUEST's: a guest's standing
         # chat lives in the root project too, and the owner's words must
-        # never land in it (AC-519, AC-536).
+        # never land in it (AC-519, AC-536). Nor a TRANSLATOR chat: nothing
+        # said there reaches the brain or a tool (AC-828).
         rows = await asyncio.to_thread(brain.session_list, None,
                                        self.hub.project_filter(root))
-        newest = [r for r in rows if not is_guest_chat(r)]
+        newest = [r for r in rows
+                  if not (is_guest_chat(r) or is_translator_chat(r))]
         if newest:
             return newest[0]["id"]
         self._fresh_root = (await self.hub.new_conversation(
@@ -641,14 +643,16 @@ class PhoneTurns:
         once that chat is deleted, the conversation the daemon holds. ""
         when that one is a GUEST's standing chat (RV-22, AC-609): the owner
         typing in it on the page, or opening it, must not route the phone's
-        turns -- which run with tools -- into a stranger's conversation."""
+        turns -- which run with tools -- into a stranger's conversation.
+        Nor a TRANSLATOR chat, the guest's rule (AC-828)."""
         chat = self.hub.last_owner_chat
         if not (chat and await asyncio.to_thread(brain.session_chat, chat,
                                                  1) is not None):
             chat = self.hub.current_chat_id()
         record = (await asyncio.to_thread(brain.session_chat, chat, 1)
                   if chat else None)
-        return "" if record is None or is_guest_chat(record) else chat
+        return "" if (record is None or is_guest_chat(record)
+                      or is_translator_chat(record)) else chat
 
     async def _new_chat(self, m: Message) -> None:
         """`/new` (MS-16): a fresh chat where `phone_chat` points -- a new

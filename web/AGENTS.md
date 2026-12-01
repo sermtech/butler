@@ -205,6 +205,11 @@
   releases the old sessions FIRST (iOS memory). `window.butlerWake` is the copy
   `diag.js` reads. `paintWakeWords` hands the threshold to
   `viz.setThreshold` with the label, so line and text agree (D-28).
+- ONE onnxruntime run at a time on the page: the wake word and the
+  translator's speech detector (creation, every feed or push, release) go
+  through `onOrtLane` in app.js; a feed queued behind a release or reload
+  is dropped. Unserialized, their interleaved runs broke the
+  shared wasm instance within 30 s (MEASURED 2026-11-24, `probe_translator.py`).
 - `wake.js` loads mel and embedding, then one session per word, all
   sequentially; every chunk scores every word on the same embeddings, only the
   highest at or over the threshold fires and is named, and ONE refractory
@@ -250,14 +255,16 @@
   The slash picker is a popover with the export's shape (title "Recipes",
   "/" + name with the typed part underlined, the served placeholders as
   chips, the scope, a key footer); Enter and Tab both fill it in.
+  The command palette (`#palette`, `palette.js`) is a modal like the
+  library dialogs: `modal()` closes it and it takes NO case.
   Popovers
-  (voice, account menu, model chips, project "...", attach menu, search, chord
+  (voice, account menu, model chips, project "...", attach menu, chord
   capture) take NO case, and neither do the question card's number keys
   (`askKey`, a keydown listener on `#dock`, never the document); each closes on outside `pointerdown` and swallows
   Escape in a capture-phase listener on its WRAP only while focus is inside and
   only when the key would not otherwise stop (`popover()` in app.js for the
   shell's two). The sheets (`dialog.sheet`: Diagnostics, Keyboard shortcuts,
-  Restart, and the stop-the-agent confirm `#stopConfirm`) are modal like
+  Restart, and the project-full notice `#fullNotice`) are modal like
   settings: their own capture-phase listener closes them and stops nothing.
   The two confirms are `.sheet.confirm`, the library dialogs' overlay shape
   (AC-706): display-face question, quiet Cancel, filled act; a confirm closed
@@ -265,7 +272,10 @@
   The Tasks and automations page keeps its first place; its own keys (J / K
   move, X select, R run now) are ONE keydown listener on `#tasksPage`, never
   the document, ignored while typing or with a modifier, and none is Escape
-  (`test_tasks_page.py` counts the global cases).
+  (`test_tasks_page.py` counts the global cases). The translator view SHARES
+  that first case unless settings are open over it (`closeColumnPage`: the
+  Tasks page first, else the view's close, which ends the session); a draft in `#trInput` is cleared by its own
+  listener first and the key goes no further.
 - Watchdog: `WATCHDOG_MS` = capture 30 s, thinking 180 s, speak 120 s. The
   capture budget tracks the daemon's reported ceiling plus
   `CAPTURE_CEILING_MARGIN_MS` (AC-92, D-32) -- in endword mode it is the user's
@@ -432,14 +442,16 @@
 - There is NO route that moves a chat (R-A); a birth names its project in one
   call, `POST /api/session/new {project}` (AC-287). No "work here" control.
 - `gatedNewChat` reads the target at click time and asks `GET /api/shortcuts`
-  THEN for `busy`; a confirm precedes `POST /api/project/{id}/stop`; declining
-  does nothing.
+  THEN for `full` (AC-565): room means the chat starts with no question; full
+  shows `#fullNotice` and creates nothing. Nothing on the page stops an agent
+  to make room (AC-567). A project line shows "<running> of <limit>" while any
+  agent runs and the limit is above 1 (AC-566).
 - The header holds four things (AC-683): `#burger` (the sidebar-panel icon),
   the title over its project, the split voice pill (`#stateChip` body,
   `#voiceChev` chevron opening `#voicePop`), `#panelBtn`; plus `#ambientChip`
   while the room is recorded. Nothing is reparented into an overflow.
-- Sidebar rows (lantern-ui section 4): `#newChat`, `#searchRow` (swaps itself
-  for `#chatSearch` until the field blurs empty), `#libraryBtn` (opens the
+- Sidebar rows (lantern-ui section 4): `#newChat`, `#searchRow` (opens the
+  command palette, AC-895), `#libraryBtn` (opens the
   panel on Library); the tree; the Account row (`#acctBtn` opens `#acctPop`:
   Settings, Appearance, Tasks and automations, Keyboard shortcuts,
   Diagnostics, Restart Butler) and the gear `#settingsBtn` (one press).
@@ -458,14 +470,17 @@
 - Stacking: `#field` 0, `.app` 1, header 2, drawer scrim 11 / drawer 12, files
   sheet scrim 13 / sheet 14, settings scrim 19 / surface 20, shell popovers
   60; the sheets are native modal dialogs (top layer). The Tasks and
-  automations page is inside `.app` at z 1 in `.col`'s grid cell (under the
-  header, so its popovers drop over it) on a desk, and fixed at 21 on a phone.
+  automations page and the translator view (`#trView`) are inside `.app` at
+  z 1 in `.col`'s grid cell (under the header, so its popovers drop over
+  them) on a desk, and fixed at 21 on a phone; the Tasks page hides the view
+  while both are open.
 - Sidebar width is the daemon's `sidebar_width` (`--sb-w`): `#sbResize` is a
   focusable `role="separator"` inside the box, commits the PAINTED width with
   ONE POST on release, and takes its clamp from the daemon's answer.
 - `#projPop` is `position: fixed`, a sibling of the sidebar, placed under the
   "..." that opened it and clamped to the viewport; the export's project menu
-  (Open <agent> here, Edit project, Set keys, Remove project). Agent buttons
+  (Open <agent> here, Edit project, Set keys, Open in <folder_app>, Copy path,
+  Remove project; `docs/open-folder.md`). Agent buttons
   launch (`POST /api/terminal`), chord slots bind; never
   the same click (AC-146, AC-149). Launch is disabled for
   `LAUNCH_COOLDOWN_MS`, never latches success, and refusals show in the daemon's
@@ -479,8 +494,8 @@
   `loadShortcuts()` resolves.
 - `openChat` POSTs `/api/session/open` (AC-240), re-fetches the listing, and
   treats a 404 as "already gone".
-- Chat search (AC-188) is the daemon's `?q=`: no local filter, debounced at
-  `CHAT_SEARCH_MS`, sequence-guarded; "nothing matched" painted from `paintChatList`.
+- The sidebar never filters (AC-895): `loadChats` reads the plain listing,
+  sequence-guarded. Chat search is the palette's.
 - A tree row is ONE line: the title in `--fg` and at the right one quiet fact
   (`chatWhen`: time today, "Yesterday", weekday, date), or for a loud row its
   state -- a spinner and the elapsed clock, a "Needs you" chip (the export's
@@ -531,6 +546,56 @@
   terminal view is open and was focused after the composer, else returns false.
   Nothing a terminal prints reaches speech (AC-766).
 - Pinned by `test_terminal_page.py`.
+
+### The live translator view (`docs/live-translator.md` 18.2, 18.6.7; AC-826..AC-847)
+
+- `web/translator.js` (`mountTranslator`), the look of `mocks/translator-a.html`
+  on the page's tokens: `#trView` in the Tasks page's place, every rule
+  scoped to `#trView`, its state in `data-tr` (never `data-state`, whose
+  rows would reach inside), its hue `--lit` (blue listening and hearing,
+  amber translating and speaking, red a failure or a lost link).
+- The sidebar's `#translatorBtn` shows only while the served block says `on`
+  (`ready.translator` / the `translator` frame; `translator.js` is its one
+  writer). The page names no translator setting (AC-41) and no language: the
+  pair, its labels, `where`, `listen_while_speaking`, the detector and the
+  engine bundle are all served. Text via `textContent` only.
+- Birth (`startTranslator`): `POST /api/session/new {project, kind}`, then
+  `setLiveChat`, then `translator.open`. A translator chat opened from the
+  list (`openChat`, the origin's kind) opens the view. Every way out --
+  close, Escape, `translator_ended`, served `on` false -- is `leaveTranslator`:
+  close, re-arm if a turn was on screen, then `backToCurrent` (the daemon's
+  current conversation through `loadSession`; a translator chat is never it).
+  On `ready` an open view re-declares its own chat instead of `loadSession`
+  and re-reads its pairs (`refresh`); the forced side is cleared, not guessed.
+- Frames: `isTranslatorFrame` routes the seven of 18.6.7 to `onFrame` ahead
+  of the chat routing; `partial` reaches the view too. The ordinary turn
+  frames keep their path. A typed phrase's `translation` is its turn's end
+  (shown, not spoken: no `speak_end` comes) and re-arms, for EVERY typed
+  final (`typedTrTurn`), view open or not; a redo's first frame
+  names its turn (`adoptsTurn`); a refused speech start (`wake_reject` while
+  `trSpeechPending`) drops only the pre-roll, never the turn on screen; the
+  voice a talk-over interrupts stops at `capture_start`, never before.
+  Every drop of a speech start's pre-roll (refused, timed out, overflowed,
+  cut, the view left) re-arms the detector in `discardPreroll`; only a
+  flushed one does not. No
+  `submitted` cue in a translator chat (its mute window would cut a join).
+- Speech start (AC-843): `web/vad.js` by its frozen interface, the served
+  model and numbers, fed from `onFrame` after cue suppression while the view
+  is open and not under the Tasks page (`covered`), nothing captures or
+  plays (unless `listen_while_speaking`) and no dictation runs; one detector
+  per generation, dropped and said once on its first failure; re-armed on a state change, or 1 s after a rejection. A
+  fire is `translatorPreroll` (the wake path, no cue; lookback stops
+  `min_speech_ms` before the fire) then `translator_speech`. It ends nothing.
+- Side buttons send `translator_side` and paint only from `translator_state`;
+  `#trRedo` lives on the last pair; `#trLive` has one writer, `renderTrLive`;
+  `#trPill` starts listening when the mic is off and stops a phrase in flight
+  (`stopTurn`), else it is `aria-disabled`; `#trRemember` paints the route's
+  answer. Device mode loads the served worker and model route (HTTP cache
+  only, the buffers transferred to the worker) and answers every
+  `translate_request` from the engine it started on, with `error` when it
+  cannot; a stopped engine fails its waiting requests before the worker goes.
+- Pinned by `test_translator_page.py`; walked by `manual/probe_translator.py`
+  (owns its daemon on 8799).
 
 ### Chat agent and model chip (`docs/chat-model.md` CM-5..CM-9, AC-785, AC-786; `docs/chat-agent-picker.md`, AC-774..AC-779)
 
@@ -601,6 +666,19 @@
   `textContent` (no markup sink), ARIA tree with one roving tab stop, hidden
   items said, refresh coalesced on turn end. Pinned by
   `test_file_explorer_page.py` and `test_rich_chat_page.py`.
+- `web/palette.js` (`mountPalette`, `docs/command-palette.md` AC-880..AC-895):
+  Ctrl+K / Cmd+K (never over settings or another open dialog) and the Search
+  row. Groups Chats, Recipes, Projects, Actions, then "Search settings for";
+  a group whose label holds every typed word is drawn first. Chats are the
+  sidebar's rows (empty query) or the daemon's `?q=` drawn as served
+  (debounced, sequence-guarded; no page-side matching). Recipes come from
+  `library.recipeList`; Enter is `library.loadRecipe` (the slash picker's
+  own path), Shift+Enter `library.runRecipe`. Terminal and folder go through
+  `openTerminal` / `openFolder`, actions through `paletteActions` in app.js,
+  settings through `settings.searchFor`. It names no setting; a chosen row
+  closes the palette first. Only a row the owner moved to stays selected when
+  answers land; Enter during a chat search waits for it. Pinned by
+  `test_command_palette_page.py` and `e2e_scenarios.py` section P.
 - `web/library.js` (the Library tab, `docs/lantern-ui.md` 5.2, Step 6a):
   Recipes / Automations / Tasks sub-tabs, this project then Global, cards on
   `--bg`; an empty tab invites a first step (`lempty`). Every filled text comes
@@ -731,6 +809,10 @@
   browser storage, no sound. It takes Butler's own nodes
   (`attachInput`/`attachOutput`). Gated by `test/test_visualiser_contract.py`,
   which also requires a method behind every `viz.` call site in `app.js`.
+- No layout read and no unchanged CSS write per frame: `fit()` takes canvas
+  sizes from one `ResizeObserver`, and `--fx-level` / `--fx-dir` are written
+  only when they change (level to 0.01). MEASURED 2026-11-25, idle page,
+  Lantern, listening: 19.9% -> 17.3% of a desk core.
 - `#wave` is MOVED between slots, never duplicated; `off` stops the drawing,
   never the calls. `placeByStyle()` is the ONE function that re-parents it
   (and `#liveLine`), called on every style, effect and placement write: under
@@ -819,6 +901,9 @@ node --check web/artifacts.js
 node --check web/library.js
 node --check web/automations.js
 node --check web/terminal.js
+node --check web/palette.js
+node --check web/translator.js
+node --check web/vad.js
 .venv\Scripts\python.exe -X utf8 -m pytest test\test_http_surface.py ^
     test\test_settings_api.py test\test_visualiser_contract.py ^
     test\test_seams.py test\test_file_explorer_page.py ^
@@ -830,12 +915,20 @@ node --check web/terminal.js
     test\test_caption_style_page.py test\test_settings_sheet_page.py ^
     test\test_pairing_page.py test\test_library_lantern_page.py ^
     test\test_tasks_page.py test\test_lantern_extras_page.py ^
-    test\test_lantern_quality_page.py test\test_terminal_page.py -q
+    test\test_lantern_quality_page.py test\test_terminal_page.py ^
+    test\test_command_palette_page.py test\test_translator_page.py ^
+    test\test_vad_page.py -q
 python -X utf8 test\manual\probe_page.py https://127.0.0.1:<scratch>/
 python -X utf8 test\manual\probe_ux.py   https://127.0.0.1:<scratch>/
 python -X utf8 test\manual\e2e_scenarios.py --only=F,I,K,L,M,N
 python -X utf8 test\manual\probe_reduced_motion.py https://127.0.0.1:<scratch>/
+.venv\Scripts\python.exe -X utf8 test\manual\probe_translator.py
+uv run --no-project --with patchright python -X utf8 E:/PROJECTS/butler/test/manual/probe_vad.py
 ```
+
+- `probe_translator.py` starts and kills its own scratch daemon; `probe_vad.py`
+  runs from a folder OUTSIDE the repo (inside it, uv reuses `.venv`'s
+  patchright, whose browser is not installed).
 
 - `grep` is blind to control bytes; the ASCII gate is the pytest above.
 - Point probes at a SCRATCH daemon over `https` (self-signed accepted), never

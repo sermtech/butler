@@ -19,13 +19,10 @@ that wiring `stop_for` does not, on its own, change that: the ordinary turn
 path never calls `stop_for` and still never will after this file's own
 additions.
 
-**EXTENDED for phase 5 steps 1-4** (the page's confirm dialog is built in
-`web/index.html`/`web/app.js` and is proved by a real-browser screenshot per
-the task, not by anything here): `_Host.busy_children_for_project` is the
-daemon-reachable half of "the page must know a collision is coming before it
-commits" (step 1), and `POST /api/project/{id}/stop` is the ONE route that
-may call `hub.stop_conversation` from a collision at all -- a confirmed
-gesture and nothing else on the ordinary turn path can reach it (steps 2-4).
+`_Host.busy_children_for_project` is what a project row's `running`, `limit`
+and `full` are read from (`test_parallel_same_project.py`, AC-566). The
+confirm-to-stop route `POST /api/project/{id}/stop` was removed
+(docs/parallel-same-project.md AC-567): nothing stops an agent to make room.
 """
 from __future__ import annotations
 
@@ -376,9 +373,7 @@ async def test_busy_children_for_project_compares_as_directories(
 
 
 # --------------------------------------------------------------------------- #
-# The HTTP surface: GET /api/shortcuts' `busy` flag and
-# POST /api/project/{id}/stop, the confirm dialog's "yes" button and the
-# ONLY route that may call `hub.stop_conversation` from a collision.
+# The HTTP surface: GET /api/shortcuts' `busy` flag.
 # --------------------------------------------------------------------------- #
 def _project_hub(tmp_path, fake_openai, project_agent_limit=1):
     """A real `Hub` over a real `HarnessBrain` and a real `ShortcutStore`,
@@ -441,69 +436,11 @@ async def test_get_shortcuts_marks_a_project_busy_when_its_child_is_busy(
 
 
 @pytest.mark.asyncio
-async def test_post_project_stop_stops_the_busy_child_and_the_project_reads_idle_after(
+async def test_an_ordinary_turn_into_a_full_project_refuses_and_stops_nothing(
         tmp_path, fake_openai, monkeypatch):
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    hub, store, prefs, brain, agents, chats = _project_hub(tmp_path, fake_openai)
-    prefs.set("harness_cwd", str(proj))
-    row = store.upsert(sid="", path=str(proj), label="Proj")
-    monkeypatch.setattr(butlerd, "build_hub", lambda cfg: hub)
-    chat = chats.current()
-    await brain.host.ensure(chat, await brain.host.plan(chat))
-
-    status, body = await _call("POST", f"/api/project/{row.id}/stop")
-
-    assert status == 200, body
-    assert body["stopped"] == [chat["id"]], (
-        f"the busy chat was not named as stopped: {body}")
-    assert agents[0].disposals == 1, "the busy child was never disposed"
-    assert brain.host.child(chat["id"]) is None
-    _s, after = await _call("GET", "/api/shortcuts")
-    assert after["rows"][0]["busy"] is False, (
-        "the project still reads busy after its only child was stopped")
-
-
-@pytest.mark.asyncio
-async def test_post_project_stop_with_nothing_busy_stops_nothing(
-        tmp_path, fake_openai, monkeypatch):
-    """No collision, no error -- the confirm's "yes" button reaching this
-    route a moment too late (the TOCTOU the docstring names) must not read
-    as a failure: the goal state, nothing busy left, already holds."""
-    proj = tmp_path / "proj"
-    proj.mkdir()
-    hub, store, prefs, brain, agents, chats = _project_hub(tmp_path, fake_openai)
-    row = store.upsert(sid="", path=str(proj), label="Proj")
-    monkeypatch.setattr(butlerd, "build_hub", lambda cfg: hub)
-
-    status, body = await _call("POST", f"/api/project/{row.id}/stop")
-
-    assert status == 200, body
-    assert body["stopped"] == []
-
-
-@pytest.mark.asyncio
-async def test_post_project_stop_for_an_unknown_project_id_is_a_400(
-        tmp_path, fake_openai, monkeypatch):
-    """The page listed these rows itself -- `post_project`'s own reasoning
-    for the same status on the same kind of mismatch."""
-    hub, store, prefs, brain, agents, chats = _project_hub(tmp_path, fake_openai)
-    monkeypatch.setattr(butlerd, "build_hub", lambda cfg: hub)
-
-    status, body = await _call("POST", "/api/project/s-nope/stop")
-
-    assert status == 400, body
-
-
-@pytest.mark.asyncio
-async def test_post_project_stop_never_reaches_an_ordinary_turn_that_collides(
-        tmp_path, fake_openai, monkeypatch):
-    """The distinguishing mechanism itself, proved at the ROUTE level rather
-    than the unit level `test_a_busy_collision_still_refuses_with_stop_for_
-    wired` already covers above: an ordinary second turn into a BUSY project
-    still refuses through `/api/chats` (a plain conversation turn, not this
-    route), with the first child untouched -- confirming nothing on that
-    path was widened by this route's existence."""
+    """An ordinary second turn into a FULL project (limit 1, one busy child)
+    still refuses, with the first child untouched: nothing on the turn path
+    stops an agent to make room (docs/parallel-same-project.md AC-567)."""
     proj = tmp_path / "proj"
     proj.mkdir()
     hub, store, prefs, brain, agents, chats = _project_hub(tmp_path, fake_openai)

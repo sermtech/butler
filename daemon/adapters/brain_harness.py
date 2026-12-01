@@ -110,9 +110,11 @@ from pathlib import Path
 
 import asyncio
 import time
+import urllib.parse
 from typing import AsyncIterator
 
 from .. import chats as chats_mod
+from .. import connections
 from .. import dialogue, llm, ports, speech
 from .. import shortcuts as shortcuts_mod
 from .. import trace
@@ -162,14 +164,58 @@ HARNESS_IDLE_S = 600.0
 # The schema's own defaults for `project_agent_limit` and
 # `project_idle_grace_minutes` (`daemon/settings.py`), named here so the
 # three constructors that need a fallback (`_Host`, `HarnessBrain`,
-# `HarnessOnlyBrain`) read ONE definition rather than hand-copying "1" and
+# `HarnessOnlyBrain`) read ONE definition rather than hand-copying "4" and
 # "60" a third time with a chance to drift from the schema or each other.
 def _default_project_limit() -> int:
-    return 1
+    return 4
 
 
 def _default_project_grace_minutes() -> int:
     return 60
+
+
+# How long the model-server preflight waits for a TCP connect (D-43). A closed
+# port on the owner's tailnet host does NOT refuse: the SYN is dropped and the
+# connect hangs [MEASURED 2026-11-17: curl to a closed port on that host timed
+# out, no refusal], so without a deadline a dead server is a turn stuck on
+# "Working on it.". CHOSEN, not measured against a slow-but-alive server: a
+# tailnet or LAN host that cannot complete a handshake in 3 s is not one a
+# conversation can wait on.
+MODEL_SERVER_CONNECT_S = 3.0
+
+# The two sentences `plan()` ends a turn with instead of FAILED (D-43). They
+# are keyed into `dialogue.LINES`, so a rewording orphans the translation
+# (`test_language_auto.py` pins the set).
+FOLDER_MISSING = "I cannot reach the folder {name}. Is its drive connected?"
+MODEL_SERVER_SILENT = "The model server {provider} is not answering."
+
+
+class _Unreachable(RuntimeError):
+    """A turn that cannot start for a reason the room can be told (D-43).
+
+    Shared base so `turn()` has one handler. `str(e)` is the English sentence
+    (what the log shows); `template` and `fields` let the caller say it in the
+    turn's language, which only it knows (`dialogue.line`, then `.format`).
+    """
+
+    def __init__(self, template: str, **fields: str) -> None:
+        super().__init__(template.format(**fields))
+        self.template = template
+        self.fields = fields
+
+
+class FolderMissing(_Unreachable):
+    """The chat's project folder is not there, usually an unmounted drive.
+
+    Like `CapReached` this is a sentence, not a failure: the harness child
+    would die on `FileNotFoundError` and the room would hear only "the harness
+    could not finish that one" (D-43).
+    """
+
+
+class ModelServerSilent(_Unreachable):
+    """The model's provider does not answer a TCP connect within
+    `MODEL_SERVER_CONNECT_S` (D-43)."""
 
 
 class CapReached(RuntimeError):
@@ -227,7 +273,7 @@ class _Host:
     def __init__(self, harness_for, spec_for, chats, cap_for,
                  project_limit_for=_default_project_limit,
                  project_grace_for=_default_project_grace_minutes,
-                 stop_for=None) -> None:
+                 stop_for=None, pi_registry=None) -> None:
         self._harness_for = harness_for
         self._spec_for = spec_for
         # How many children may be alive at once (AC-237). A CALLABLE for
@@ -267,6 +313,12 @@ class _Host:
         # wiring is phase 5 step 2 -- the page's dialog -- and it does not
         # exist yet.
         self._stop_for = stop_for
+        # Where pi's registry file is, for the model-server preflight in
+        # `plan()` (D-43). A PATH, not the parsed registry: it is read per turn
+        # so a provider the owner just edited is the one checked. None means
+        # nobody wired it (every fixture that has no pi) and the check is not
+        # applicable; `butlerd` wires the real one.
+        self._pi_registry = pi_registry
         # Butler's OWN record of the conversation: one flat JSON file per chat
         # (AC-35, 4.4c, docs/harness-mode.md 10.2). A record, not a preferences
         # store -- this adapter is the only thing that sees the conversation,
@@ -559,6 +611,10 @@ class _Host:
         docs/filing-and-pacing.md 1.6's own orphan requirement).
         """
         spec = self.desired_for(chat)
+        # BEFORE the reuse check, so a held child is checked too: a share can
+        # be unmounted and a model server can die between two turns (D-43).
+        # Before the project claim as well, so nothing here needs releasing.
+        await self._preflight(spec)
         held = self._children.get(chat["id"])
         if held is not None and held.spec == spec:
             return None
@@ -567,6 +623,40 @@ class _Host:
             self._release_project_claim(chat["id"])
             raise CapReached(self.cap_refusal())
         return spec
+
+    async def _preflight(self, spec: HarnessSpec) -> None:
+        """Refuse, in words, a turn whose child could not run (D-43).
+
+        Two causes the owner met on the Mac mini and could not read: the
+        project folder is not there, and the model's server does not answer.
+        Both raise a sentence (`_Unreachable`) and neither spawns anything.
+        Nothing blocks the loop (D-1): a network share's `is_dir` can stall,
+        so it runs in a thread, and the connect is async with a deadline.
+        A model with no provider prefix, or a provider pi's registry does not
+        hold, is NOT APPLICABLE and passes: this reads the registry and never
+        branches on a harness name (daemon/AGENTS.md).
+        """
+        if not await asyncio.to_thread(Path(spec.cwd).is_dir):
+            raise FolderMissing(FOLDER_MISSING,
+                                name=Path(spec.cwd).name or spec.cwd)
+        if self._pi_registry is None or not spec.model or "/" not in spec.model:
+            return
+        provider = spec.model.split("/", 1)[0]
+        providers = await asyncio.to_thread(
+            connections.read_pi_providers, Path(self._pi_registry))
+        base = (providers.get(provider) or {}).get("baseUrl")
+        if not base:
+            return
+        url = urllib.parse.urlsplit(base)
+        port = url.port or (443 if url.scheme == "https" else 80)
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(url.hostname, port),
+                MODEL_SERVER_CONNECT_S)
+        except (OSError, asyncio.TimeoutError):
+            raise ModelServerSilent(MODEL_SERVER_SILENT,
+                                    provider=provider) from None
+        writer.close()
 
     async def ensure(self, chat: dict, spec: HarnessSpec | None) -> None:
         """Spawn what `plan()` just answered for THIS turn. None reuses.
@@ -664,12 +754,10 @@ class _Host:
 
         "10 of 10 agents are running. 1 in butler, 1 in SITE, 1 in
         owner... 1 waiting on you. Open one and press stop to free a slot."
-        Every project reads 1 now that `project_agent_limit` enforces it
-        (docs/filing-and-pacing.md 1.6) -- the earlier illustration, "4 in
-        butler, 3 in SITE", described a world this cap refuses to reach
-        any more. The wording below did not change: it already counts
-        rather than assuming, so raising the limit past 1 later makes a
-        truthful "4 in butler" possible again with no edit here.
+        A project holds up to `project_agent_limit` (default 4,
+        docs/parallel-same-project.md AC-564), so "4 in butler" is a real
+        reading. The wording counts rather than assuming, so it needs no
+        edit when the limit changes.
 
         A number alone was the first version and the owner's own question
         killed it -- "refusing to create more is fine, but I don't know how to
@@ -1033,14 +1121,12 @@ class _Host:
                 f"{limit} may run at once. Open it and press stop to free "
                 f"the slot.")
 
-    # -- the confirm-to-stop mechanism's caller (docs/filing-and-pacing.md
-    # 1.7, phase 5) -------------------------------------------------------- #
+    # -- what a project row reports (`butlerd._annotate_busy`, AC-566) and
+    # the shared-folder line (AC-574) read ---------------------------------- #
     def busy_children_for_project(self, cwd: str) -> list[str]:
         """Chat ids holding a GRANTED, BUSY slot in the project `cwd`
-        resolves to -- the confirm dialog's own pre-check, BEFORE the owner
-        has said yes to anything (docs/filing-and-pacing.md 1.7, phase 5
-        step 1: "the page must know a collision is coming before it
-        commits").
+        resolves to -- the page's new-chat gate counts these against the
+        limit before it commits (docs/parallel-same-project.md AC-565).
 
         READ-ONLY: no claim taken, no teardown, nothing in `_project_claims`
         or `_idle_since` touched. Reads the SAME two dicts
@@ -1060,6 +1146,16 @@ class _Host:
         key = shortcuts_mod.same_dir(cwd)
         return [cid for cid in self._project_claims.get(key, set())
                 if self._idle_since.get(cid) is None]
+
+    def others_running_beside(self, chat_id: str) -> int:
+        """How many OTHER chats hold a busy slot in the project `chat_id`
+        holds its own slot in (AC-574). Same dicts and same busy rule as
+        `busy_children_for_project`; 0 for a chat with no claim."""
+        key = self._claimed_project.get(chat_id)
+        if key is None:
+            return 0
+        return sum(1 for cid in self._project_claims.get(key, set())
+                   if cid != chat_id and self._idle_since.get(cid) is None)
 
     def refusal_for(self, cwd: str) -> str | None:
         """What `plan()` would refuse a NEW conversation in `cwd` with right
@@ -1172,6 +1268,17 @@ class _Host:
         long (`ChatStore.mark_finished`, AC-695). The HUB calls this, because
         the turn clock is the hub's; answers the agent name, or None."""
         return self._chats.mark_finished(chat_id, elapsed_ms, since_ms)
+
+    def title_source(self, chat_id: str) -> tuple[str, str] | None:
+        """What this chat's title would be written from, or None
+        (`ChatStore.title_source`, docs/chat-titles.md TT-2)."""
+        return self._chats.title_source(chat_id)
+
+    def set_auto_title(self, chat_id: str, title: str,
+                       source: tuple[str, str]) -> bool:
+        """Keep a model-written title if the chat still holds `source`
+        (`ChatStore.set_auto_title`, TT-4); answers whether it was kept."""
+        return self._chats.set_auto_title(chat_id, title, source)
 
     def session_state(self) -> dict:
         """What `ready` tells the page: which conversation, and how long.
@@ -1289,8 +1396,8 @@ class _Host:
         """
         return self._chats.find(chat_id, limit=limit)
 
-    def session_open(self, chat_id: str,
-                     limit: int | None = None) -> dict | None:
+    def session_open(self, chat_id: str, limit: int | None = None,
+                     focus: bool = True) -> dict | None:
         """Make one conversation the one the next turn goes to (AC-240).
 
         `session_transcript`'s shape, so the page repaints the conversation it
@@ -1314,9 +1421,16 @@ class _Host:
         one, so the two answer about the same record, and "the same shape as
         `GET /api/session/current`" is then true by construction instead of by
         two dict literals somebody has to keep level (D-18).
+
+        `focus=False` HOLDS it without moving the pointer
+        (`ChatStore.open(focus=False)`, docs/live-translator.md 18.6.3), and
+        answers the held record in the same shape through `find`, which reads
+        the held dict first.
         """
-        if self._chats.open(chat_id) is None:
+        if self._chats.open(chat_id, focus=focus) is None:
             return None
+        if not focus:
+            return self._chats.find(chat_id, limit=limit)
         return self.session_transcript(limit=limit)
 
     async def session_delete(self, chat_id: str) -> bool:
@@ -1508,6 +1622,10 @@ class HarnessConverse:
     # Reports what happened and offers no advice, like the endpoint lines. The
     # harness's own reason goes to the log rather than into the room: it is a
     # stderr tail or a provider's JSON, and reading that aloud is not an answer.
+    # NARROWED (D-43): the two causes Butler can check before a spawn, a
+    # missing project folder and a model server that does not answer, are
+    # named in the room (`FOLDER_MISSING`, `MODEL_SERVER_SILENT`). Every other
+    # failure still gets this line and its raw reason goes only to the log.
     # A child that will not START is spoken with this line too: there is no
     # such thing as "no child" to refuse over, only a spawn that failed, and a
     # failed spawn is a failed turn.
@@ -1637,6 +1755,20 @@ class HarnessConverse:
                 async for intent in self._refuse(chat_id, str(e), ctx):
                     yield intent
                 return
+            except _Unreachable as e:
+                # Two known causes, named (D-43): the folder is not there, the
+                # model's server does not answer. Caught ABOVE the generic
+                # handler, which would say FAILED for a turn no agent ever
+                # saw. Said in the turn's language, recorded, outcome error.
+                said = dialogue.line(e.template, ctx.language
+                                     ).format(**e.fields)
+                async for intent in self._give_up(
+                        chat_id, ctx, f"the turn cannot start: {e}",
+                        line=said):
+                    trace.trace("harness_failed", turn=getattr(ctx, "turn", "-"),
+                                error=repr(str(e))[:200])
+                    yield intent
+                return
             except Exception as e:                        # noqa: BLE001
                 async for intent in self._give_up(
                         chat_id, ctx,
@@ -1698,8 +1830,12 @@ class HarnessConverse:
             # none of the work. Labelled like the room is, and for the same
             # reason: a filename with no label reads as part of the request.
             attached = dialogue.attached_note(ctx)
+            # AC-574: other agents mid-turn in this chat's folder, read once
+            # here with the rest (the replay sends this same string, 4.4c).
+            shared = dialogue.shared_folder_note(
+                self._host.others_running_beside(chat_id))
             prompt = instruction or text
-            blocks = [b for b in (seed, note, attached) if b]
+            blocks = [b for b in (seed, note, attached, shared) if b]
             if state.aborted:
                 # A SIBLING of `_answer`'s held-is-None window, and it does
                 # not crash, which is what makes it easy to miss: `abort()`
@@ -2126,8 +2262,8 @@ class HarnessConverse:
         self._host.forget_session_ref()
         return True
 
-    async def _give_up(self, chat_id: str, ctx: TurnContext, why: str
-                       ) -> AsyncIterator[Intent]:
+    async def _give_up(self, chat_id: str, ctx: TurnContext, why: str,
+                       line: str | None = None) -> AsyncIterator[Intent]:
         """The turn is over and it failed: one spoken line, one `Done`.
 
         The harness's own reason goes to the LOG and to Butler's record. It
@@ -2144,13 +2280,17 @@ class HarnessConverse:
         (AC-59). Before the words rather than after, because the daemon stops
         reading at `Done` and anything past it runs at the garbage collector's
         convenience.
+
+        `line` is what to say INSTEAD of FAILED, already in the turn's
+        language, for the two causes Butler can name (D-43).
         """
         print(f"[butler] turn {ctx.turn_id}: {why}")
         # What the ROOM heard, not the reason: the flat chat file holds
         # messages, and the harness's own stderr tail is not one. A turn the
         # transcript shows as unanswered would be a worse lie than a short
         # one (4.4c).
-        said = dialogue.line(self.FAILED, ctx.language)
+        said = line if line is not None else dialogue.line(self.FAILED,
+                                                           ctx.language)
         # On record, so a stop that races this failure writes nothing more
         # (AC-394). Looked up by chat: this method is handed no turn state,
         # and the only turn it can be ending is this conversation's own.
@@ -2355,6 +2495,43 @@ class _HarnessSessions:
         """
         self.host.record(chat_id, "assistant", text)
 
+    # docs/live-translator.md 18.6.3: a translator chat's record, reached by
+    # the hub through these, `record_note`'s precedent. The ChatStore owns
+    # the rules; no harness child is involved.
+    def record_translation(self, chat_id: str, original: str, text: str,
+                           src: str, tgt: str,
+                           redoes: str | None = None) -> dict:
+        """One translated pair into a NAMED translator chat: the user line
+        (the original) and the assistant line carrying `translation`. With
+        `redoes` (the last translation's id, AC-832) only a new assistant
+        line is APPENDED, `of` the same original; any other id is a
+        ValueError and nothing is written. Answers `{orig_msg, msg}`."""
+        chats = self.host._chats
+        if redoes is None:
+            orig = chats.append(chat_id, "user", original)
+            if not orig:
+                return {"orig_msg": "", "msg": ""}
+            mark = {"src": src, "tgt": tgt, "of": orig}
+        else:
+            last = chats.last_translation(chat_id)
+            if last is None or last["msg"] != redoes:
+                raise ValueError(f"{redoes!r} is not the last translation in "
+                                 f"conversation {chat_id!r}")
+            orig = last["of"]
+            mark = {"src": src, "tgt": tgt, "of": orig, "redoes": redoes}
+        msg = chats.append(chat_id, "assistant", text, translation=mark)
+        return {"orig_msg": orig, "msg": msg}
+
+    def chat_origin(self, chat_id: str) -> dict | None:
+        return self.host._chats.origin_of(chat_id)
+
+    def last_translation(self, chat_id: str) -> dict | None:
+        return self.host._chats.last_translation(chat_id)
+
+    def set_translator_memory(self, chat_id: str,
+                              remember: bool) -> dict | None:
+        return self.host._chats.set_translator_memory(chat_id, remember)
+
     def show(self, chat_id: str, role: str, entry: dict) -> None:
         self.host.show(chat_id, role, entry)
 
@@ -2379,9 +2556,9 @@ class _HarnessSessions:
                      limit: int | None = None) -> dict | None:
         return self.host.session_chat(chat_id, limit=limit)
 
-    def session_open(self, chat_id: str,
-                     limit: int | None = None) -> dict | None:
-        return self.host.session_open(chat_id, limit=limit)
+    def session_open(self, chat_id: str, limit: int | None = None,
+                     focus: bool = True) -> dict | None:
+        return self.host.session_open(chat_id, limit=limit, focus=focus)
 
     async def session_delete(self, chat_id: str) -> bool:
         return await self.host.session_delete(chat_id)
@@ -2442,11 +2619,11 @@ class HarnessBrain(_HarnessSessions, dialogue.Dialogue):
                  client: llm.Client | None = None,
                  project_limit_for=_default_project_limit,
                  project_grace_for=_default_project_grace_minutes,
-                 stop_for=None):
+                 stop_for=None, pi_registry=None):
         self.host = _Host(harness_for, spec_for, chats, cap_for,
                           project_limit_for=project_limit_for,
                           project_grace_for=project_grace_for,
-                          stop_for=stop_for)
+                          stop_for=stop_for, pi_registry=pi_registry)
         self.converse = HarnessConverse(self.host)
         super().__init__(router=dialogue.Router(resolver, client=client),
                          converse=self.converse)
@@ -2529,11 +2706,11 @@ class HarnessOnlyBrain(_HarnessSessions):
     def __init__(self, harness_for, spec_for, chats, cap_for,
                  project_limit_for=_default_project_limit,
                  project_grace_for=_default_project_grace_minutes,
-                 stop_for=None):
+                 stop_for=None, pi_registry=None):
         self.host = _Host(harness_for, spec_for, chats, cap_for,
                           project_limit_for=project_limit_for,
                           project_grace_for=project_grace_for,
-                          stop_for=stop_for)
+                          stop_for=stop_for, pi_registry=pi_registry)
         self.converse = HarnessConverse(self.host)
 
     def turn(self, text: str, ctx: TurnContext) -> AsyncIterator[Intent]:

@@ -195,6 +195,13 @@
 - A real-child conformance row (pi, `slow`) configures the child with
   `--append-system-prompt`. It SKIPS when pi is absent or the model does not
   comply, and FAILS when the provider refuses.
+- The live translator's doubles: `translator_fakes.FakeTranslate` stands in for
+  `Hub.translate` (answers the input reversed, so no word is shared);
+  `assets/translator/fake_serve.py` speaks `serve.mjs`'s protocol with one
+  `--mode` per failure (never ready, dies, hangs, floods stderr, errors) and
+  numbers its replies in the order it received them. Point `Engine` at it by
+  monkeypatching `translator.serve_argv`; the real child runs only in
+  `test_translator_engine.py`'s `slow` test.
 - `conformance/` holds what every adapter shares; `test_<port>_<engine>.py`
   holds what only one engine can be asked.
 - A whole-clip decode needs a LONG case (30 s) and a SHORT one (5 s).
@@ -232,7 +239,8 @@
   `test_pairing_page.py`, `test_file_explorer_page.py`, `test_rich_chat_page.py`, `test_library_page.py`,
   `test_library_lantern_page.py`, `test_tasks_page.py`, `test_lantern_extras_page.py`,
   `test_lantern_quality_page.py`,
-  `test_automations_page.py`, and the grep rows in `test_view_ownership.py`,
+  `test_automations_page.py`, the page pins in `test_open_folder.py` and
+  `test_chat_titles.py`, and the grep rows in `test_view_ownership.py`,
   `test_harness_question.py`, `test_turn_feedback.py`.
 - Strip comments before matching, so a pin cannot match its own explanation.
 - Browser evidence for each pin is driven separately against a scratch daemon.
@@ -297,14 +305,15 @@
 
 ## Verification
 
-```
-.venv\Scripts\python.exe -X utf8 -m pytest test\ -q
-.venv\Scripts\python.exe -X utf8 -m pytest test\ -q -m "not slow and not needs_gpu"
-.venv\Scripts\python.exe -X utf8 -m pytest test\ -q --collect-only
-```
+| Scope | Command |
+|-------|---------|
+| Scoped: the files you changed (the default) | `.venv\Scripts\python.exe -X utf8 -m pytest test\test_ambient.py -q` |
+| Commit gate: collect-only over the suite (seconds) | `.venv\Scripts\python.exe -X utf8 -m pytest test\ -q --collect-only` |
+| Fast tier -- real gates only | `.venv\Scripts\python.exe -X utf8 -m pytest test\ -q -m "not slow and not needs_gpu"` |
+| Full suite -- real gates only (about 5 minutes) | `.venv\Scripts\python.exe -X utf8 -m pytest test\ -q` |
 
-- The full suite runs to completion under `.venv` (about 5 minutes); it does
-  not hang.
+- The full suite runs to completion under `.venv`; it does not hang. Run it
+  in the background, and prefix `FULL_SUITE=1` where the guard hook blocks it.
 - Read pytest's EXIT CODE, never its output text.
 - Known open flake:
   `test_typed_turn.py::test_typing_over_the_wire_cancels_a_capture_and_leaves_it_working`

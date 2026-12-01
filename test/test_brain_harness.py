@@ -82,7 +82,8 @@ def _resolver(tmp_path, prefs, chats):
         prefs, chats, getattr(prefs, "project_paths", ()))
 
 
-def _brain(tmp_path, server, harness=None, prefs=None, **kwargs):
+def _brain(tmp_path, server, harness=None, prefs=None, pi_registry=None,
+           **kwargs):
     """A HarnessBrain over the fake harness, with the router on a fake server.
 
     The router IS in the path -- every test here pays a verdict -- because the
@@ -109,7 +110,8 @@ def _brain(tmp_path, server, harness=None, prefs=None, **kwargs):
         spec_for=_resolver(tmp_path, prefs, chats),
         chats=chats, cap_for=lambda: prefs["harness_agents_max"],
         project_limit_for=lambda: prefs["project_agent_limit"],
-        project_grace_for=lambda: prefs["project_idle_grace_minutes"])
+        project_grace_for=lambda: prefs["project_idle_grace_minutes"],
+        pi_registry=pi_registry)
     return brain, child
 
 
@@ -448,6 +450,196 @@ async def test_a_child_that_will_not_start_is_a_spoken_failure(tmp_path,
                         ("assistant", HarnessConverse.FAILED)], (
         f"a failed spawn left the transcript without the question that "
         f"caused it: {recorded}")
+
+
+# --------------------------------------------------------------------------- #
+# D-43 -- a turn that cannot start says WHY, for the two causes it knows
+# --------------------------------------------------------------------------- #
+def _registry(tmp_path, providers: dict) -> Path:
+    """A fixture pi registry with fake keys (AC-34); never the owner's."""
+    import json
+    path = tmp_path / "pi-models.json"
+    path.write_text(json.dumps({"providers": providers}), encoding="utf-8")
+    return path
+
+
+def _recorded(brain) -> list[tuple[str, str]]:
+    return [(m["role"], m["content"])
+            for m in brain.session_transcript()["messages"]]
+
+
+def _free_port() -> int:
+    """A port with nothing listening: bind, read the number, close."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_project_folder_is_named_and_no_child_is_spawned(
+        tmp_path, fake_openai):
+    """D-43, cause 1: the chat's folder is on a drive that is not mounted.
+
+    The owner heard "could not finish that one" three times and asked what it
+    meant. Witnessed by its CONSEQUENCES (test/AGENTS.md): the sentence in the
+    room AND in the record, no "Working on it.", and zero spawns.
+    """
+    gone = tmp_path / "ANA"                    # never created
+    prefs = _prefs(tmp_path, harness_cwd=str(gone))
+    brain, harness = _brain(tmp_path, fake_openai, prefs=prefs)
+
+    intents = await _turn(brain)
+
+    want = "I cannot reach the folder ANA. Is its drive connected?"
+    assert _said(intents) == [want], intents
+    assert len(_dones(intents)) == 1, intents
+    assert harness.specs == [], f"a child was spawned: {harness.specs}"
+    assert _recorded(brain)[-1] == ("assistant", want), _recorded(brain)
+    assert brain.host.last_outcome(brain.session_transcript()["id"]) == "error"
+
+
+@pytest.mark.asyncio
+async def test_the_folder_sentence_is_said_in_the_turns_language(
+        tmp_path, fake_openai):
+    """D-43 on the CALLER (D-18): `turn()` translates with `ctx.language`,
+    and the translation keeps its `{name}`."""
+    from daemon import dialogue
+    prefs = _prefs(tmp_path, harness_cwd=str(tmp_path / "ANA"))
+    brain, harness = _brain(tmp_path, fake_openai, prefs=prefs)
+
+    ctx = TurnContext(turn_id=1, mode="secretary", language="pt-BR")
+    intents = [i async for i in brain.turn("oi", ctx)]
+
+    want = dialogue.line(
+        "I cannot reach the folder {name}. Is its drive connected?",
+        "pt").format(name="ANA")
+    assert "ANA" in want and want.startswith("N")
+    assert _said(intents) == [want], intents
+
+
+@pytest.mark.asyncio
+async def test_a_silent_model_server_is_named_and_no_child_is_spawned(
+        tmp_path, fake_openai):
+    """D-43, cause 2: the provider's host does not answer.
+
+    A closed port on the owner's tailnet host does not refuse, it hangs, so
+    the turn used to sit on "Working on it." until the owner gave up. Here the
+    port refuses at once (the cheap case); the hang case is next.
+    """
+    registry = _registry(tmp_path, {"zen_bridge": {
+        "baseUrl": f"http://127.0.0.1:{_free_port()}/v1", "apiKey": "fake"}})
+    prefs = _prefs(tmp_path, harness_model="zen_bridge/pool:deepseek-flash-1m")
+    brain, harness = _brain(tmp_path, fake_openai, prefs=prefs,
+                            pi_registry=registry)
+
+    intents = await _turn(brain)
+
+    want = "The model server zen_bridge is not answering."
+    assert _said(intents) == [want], intents
+    assert len(_dones(intents)) == 1, intents
+    assert harness.specs == [], f"a child was spawned: {harness.specs}"
+    assert _recorded(brain)[-1] == ("assistant", want), _recorded(brain)
+
+
+@pytest.mark.asyncio
+async def test_a_connect_that_hangs_is_given_up_on_the_deadline(
+        tmp_path, fake_openai, monkeypatch):
+    """D-43: the real failure was a HANG, not a refusal.
+
+    `open_connection` is replaced by one that never returns; the deadline is
+    shortened beside an assertion on the shipped value (test/AGENTS.md).
+    """
+    from daemon.adapters import brain_harness
+    assert brain_harness.MODEL_SERVER_CONNECT_S == 3.0
+
+    async def never(*_a, **_k):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(brain_harness.asyncio, "open_connection", never)
+    monkeypatch.setattr(brain_harness, "MODEL_SERVER_CONNECT_S", 0.05)
+    registry = _registry(tmp_path, {"zen_bridge": {
+        "baseUrl": "http://100.64.0.1:8765/v1"}})
+    prefs = _prefs(tmp_path, harness_model="zen_bridge/m")
+    brain, harness = _brain(tmp_path, fake_openai, prefs=prefs,
+                            pi_registry=registry)
+
+    intents = await _turn(brain)
+
+    assert _said(intents) == ["The model server zen_bridge is not answering."]
+    assert harness.specs == []
+
+
+@pytest.mark.asyncio
+async def test_a_model_server_that_answers_lets_the_turn_run(
+        tmp_path, fake_openai):
+    """D-43: the check is a gate, not a tax. A listener that accepts passes,
+    on the first turn AND on a second with the child held."""
+    server = await asyncio.start_server(lambda r, w: w.close(),
+                                        "127.0.0.1", 0)
+    try:
+        port = server.sockets[0].getsockname()[1]
+        registry = _registry(tmp_path, {"zen_bridge": {
+            "baseUrl": f"http://127.0.0.1:{port}/v1"}})
+        prefs = _prefs(tmp_path, harness_model="zen_bridge/m")
+        brain, harness = _brain(tmp_path, fake_openai, prefs=prefs,
+                                pi_registry=registry)
+
+        first = await _turn(brain, turn_id=1)
+        second = await _turn(brain, turn_id=2)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    for intents in (first, second):
+        assert HarnessConverse.NARRATION in _said(intents), intents
+        assert not any("not answering" in t for t in _said(intents))
+    assert len(harness.specs) == 1, "the held child was not reused"
+
+
+@pytest.mark.asyncio
+async def test_a_held_child_is_still_checked_when_the_server_dies(
+        tmp_path, fake_openai):
+    """D-43: the server can die BETWEEN turns, so the held path checks too."""
+    server = await asyncio.start_server(lambda r, w: w.close(),
+                                        "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    registry = _registry(tmp_path, {"zen_bridge": {
+        "baseUrl": f"http://127.0.0.1:{port}/v1"}})
+    prefs = _prefs(tmp_path, harness_model="zen_bridge/m")
+    brain, harness = _brain(tmp_path, fake_openai, prefs=prefs,
+                            pi_registry=registry)
+    try:
+        await _turn(brain, turn_id=1)
+    finally:
+        server.close()
+        await server.wait_closed()
+    prompts_before = len(harness.prompts)
+
+    second = await _turn(brain, turn_id=2)
+
+    assert _said(second) == ["The model server zen_bridge is not answering."]
+    assert len(harness.prompts) == prompts_before, "the dead server was prompted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", [None, "just-a-model-name",
+                                   "elsewhere/some-model"])
+async def test_a_model_with_no_known_provider_skips_the_check(
+        tmp_path, fake_openai, model):
+    """D-43: not applicable is not an error. No model, no provider prefix, and
+    a provider the registry does not hold all proceed -- the registry names a
+    host that would REFUSE if it were consulted."""
+    registry = _registry(tmp_path, {"zen_bridge": {
+        "baseUrl": f"http://127.0.0.1:{_free_port()}/v1"}})
+    overrides = {} if model is None else {"harness_model": model}
+    prefs = _prefs(tmp_path, **overrides)
+    brain, harness = _brain(tmp_path, fake_openai, prefs=prefs,
+                            pi_registry=registry)
+
+    intents = await _turn(brain)
+
+    assert HarnessConverse.NARRATION in _said(intents), intents
+    assert len(harness.specs) == 1, harness.specs
 
 
 # --------------------------------------------------------------------------- #

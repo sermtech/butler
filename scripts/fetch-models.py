@@ -25,6 +25,9 @@ Hash provenance:
   hashes match the copies tracked in git under web/models/.
 - onnxruntime-web 1.18.0 (jsdelivr): downloaded once and hashed here
   (2026-10-29); they match the copies already in web/ort18/.
+- Silero VAD v5 (the copy inside @ricky0123/vad-web 0.0.31, jsdelivr):
+  downloaded once and hashed here (2026-11-24); it matches the translator
+  spike's copy (docs/live-translator.md 18.6.7).
 
 onnxruntime-web is pinned to 1.18.0 on purpose: releases from 1.19 ship only
 threaded wasm that iOS refuses to load.
@@ -42,6 +45,7 @@ REPO = Path(__file__).resolve().parent.parent
 HF = "https://huggingface.co"
 OWW = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
 ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist"
+VAD = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist"
 
 NVIDIA = "NVIDIA Open Model License"
 OPENMDW = "OpenMDW-1.1"
@@ -82,6 +86,9 @@ ITEMS = (
     Item("web/models/embedding_model.onnx", f"{OWW}/embedding_model.onnx",
          "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
          OWW_LICENSE),
+    Item("web/models/silero_vad_v5.onnx", f"{VAD}/silero_vad_v5.onnx",
+         "2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f",
+         MIT),
     Item("web/ort18/ort.wasm.min.js", f"{ORT}/ort.wasm.min.js",
          "90533a3fd7006df7f897c0d63c468996da5c8e430e39964d92ebe586c4996614",
          MIT),

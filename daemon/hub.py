@@ -37,6 +37,9 @@ from aiohttp import WSMsgType, web
 from yarl import URL
 
 from . import arbiter as arb
+from . import chat_titles
+from . import chats as chats_mod
+from . import connections as connections_mod
 from . import dialogue
 from . import endpointing
 from . import library as library_mod
@@ -46,6 +49,8 @@ from . import settings as settings_mod
 from . import trace
 from . import speech
 from . import ports
+from . import translator
+from . import translator_live
 from .ports import (Answer, AskConfirm, AskHuman, AsrConfig, Clarify,
                     Dispatch, Done, Say, Steer, TurnContext, WorkerEvent)
 from .settings import AUTO_LANGUAGE
@@ -525,6 +530,21 @@ class SatelliteSession:
         self.audio_ms_sent = 0.0
         self.playback_done = asyncio.Event()
         self.speaking_started = False
+        # The live translator (docs/live-translator.md 18.6.4, 18.6.6): each
+        # translator capture's live captions by turn, closed by the turn's
+        # own `finally`, by `abandon()` and by `_rearm` (finding 19), so an
+        # abandoned capture sends no further caption; and device mode's
+        # waits by rid, minted by the daemon, with the rids whose wait ended
+        # (a late answer to one of those is dropped with one log line).
+        self.captions: dict[int, translator_live.Captions] = {}
+        self.translate_waits: dict[str, asyncio.Future] = {}
+        self.translate_ended: collections.deque = collections.deque(
+            maxlen=64)
+
+    def _close_captions(self, turn: int | None) -> None:
+        caps = self.captions.pop(turn, None) if turn is not None else None
+        if caps is not None:
+            caps.close()
 
     def take_backfill(self, turn: int) -> bytes:
         """The ambient clip for `turn`, ONCE, and nothing for any other turn.
@@ -816,6 +836,7 @@ class SatelliteSession:
         # DIFFERENT chat is untouched, which is the whole of the "do not
         # abandon everything" rule above.
         if abandoned_turn is not None:
+            self._close_captions(abandoned_turn)
             self.reply_frames.pop(abandoned_turn, None)
             chat = self.chat_by_turn.pop(abandoned_turn, None)
             if chat is not None and self.turn_by_chat.get(chat) == abandoned_turn:
@@ -862,6 +883,7 @@ class SatelliteSession:
         """
         if turn is not None and not self.owns(turn):
             return
+        self._close_captions(turn if turn is not None else self.turn)
         if turn is not None:
             self.reply_frames.pop(turn, None)
             chat = self.chat_by_turn.pop(turn, None)
@@ -1255,6 +1277,21 @@ class Hub:
     RUNNING_RECIPE = "Running {name}."
     RECIPE_FAILED = "I could not start {name}."
     LIBRARY_FAILED = "I could not reach the task list."
+    # The live translator's engine failure (docs/live-translator.md 18.6.6,
+    # AC-837): said, and translated in `dialogue.LINES`, in the language the
+    # speaker used, because that is who is waiting for the answer.
+    TRANSLATE_FAILED = "I could not translate that."
+    # The two sides of a translator session, as the page labels them
+    # (`ready.translator.pair`); the label is the language's own name.
+    TRANSLATOR_PAIR = ({"lang": "en", "label": "English"},
+                       {"lang": "pt", "label": "Portugu\u00eas"})
+    # The settings whose change re-serves `ready.translator` as a
+    # `{type:"translator"}` broadcast (18.6.2, finding 3).
+    TRANSLATOR_SETTINGS = frozenset({"translator_enabled", "translator_where",
+                                     "translator_talk_over", "brain_mode"})
+    # The device-mode bundle the page loads (18.6.2, 18.6.7).
+    TRANSLATOR_DEVICE_ENGINE = {"worker": "vendor/bergamot/translator-worker.js",
+                                "models": "/api/translator/model/"}
 
     def __init__(self, asr, tts, brain, modes, asr_config: AsrConfig,
                  endpointer=None, settings=None, connections=None,
@@ -1269,6 +1306,13 @@ class Hub:
         # engine. None until the brain needs one, so every existing test that
         # builds a Hub keeps working without knowing connections exist.
         self.connections = connections
+        # docs/chat-titles.md TT-2: the title writer (`chat_titles.Titler`,
+        # built on first use from the connections above; a test sets its
+        # own), the chats with a title request in flight, and the tasks
+        # themselves so none is collected mid-flight.
+        self.titler = None
+        self._titling: set[str] = set()
+        self._title_tasks: set[asyncio.Task] = set()
         # The keyboard binding table and the shortcuts pane's own state
         # (`docs/shortcuts.md` 4.1). A plain store like the one above, held for
         # the same reason and defaulting to None for the same one: no turn
@@ -1409,6 +1453,31 @@ class Hub:
         # older one's unwind. Read by the heartbeat and by the status route
         # through ONE builder, `_progress_frame` (D-18).
         self._progress: dict[str, _TurnProgress] = {}
+        # THE LIVE TRANSLATOR (docs/live-translator.md 18.6.5, 18.6.6). One
+        # async callable, `(text, src, tgt, *, caption=False) -> str`, raising
+        # `translator.TranslateError` / `Superseded` -- like the end-of-turn
+        # model, not a seventh port; set by `build_hub` beside the engine it
+        # belongs to, None on every Hub a test builds without one.
+        self.translate = None
+        self.translator_engine = None
+        # Every chat's kind, cached once (an origin never changes after
+        # birth): a `translator_live.Conversation` for a translator chat,
+        # None for any other (`_translator_for`).
+        self._translators: dict[str, translator_live.Conversation | None] = {}
+        # Finished translations, for desk and device results alike.
+        self._phrase_cache = translator.PhraseCache()
+        self._translate_rids = 0
+        self._translator_tasks: set[asyncio.Task] = set()
+        # The loop the sockets run on, captured by `handle` on the first
+        # socket: a settings listener may run off it (finding 3). None means
+        # no page to tell.
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # The `TurnPipeline`'s injectable clock (pipeline.py), handed to every
+        # capture: the translator's join window and grace are measured on it
+        # (finding 17), so a test moves them with a fake one.
+        self.pipeline_clock = time.monotonic
+        if settings is not None:
+            settings.on_change(self._on_translator_setting)
         # This table IS the protocol v1 text message set. Built once here
         # rather than per frame, and in one place so the rejection below can
         # honestly claim to know what is and is not supported.
@@ -1424,6 +1493,11 @@ class Hub:
             "showing": self._showing,
             "caps": self._caps,
             "pong": self._pong,
+            "translator_speech": self._translator_speech,
+            "translator_side": self._translator_side,
+            "translator_redo": self._translator_redo,
+            "translator_exit": self._translator_exit,
+            "translate_result": self._translate_result,
         }
 
     def _voice(self) -> str:
@@ -1641,7 +1715,7 @@ class Hub:
         """
         return replace(self.asr_config, language=self._speakable_language())
 
-    def _voice_for(self, language: str | None) -> str:
+    def _voice_for(self, language: str | None, chat: str = "") -> str:
         """THE voice for a turn in `language`, and it is never blank.
 
         ONE resolver, and that is the whole of AC-212. `_speak` used to hand
@@ -1674,7 +1748,12 @@ class Hub:
         owner hears the right words in the wrong accent instead of hearing a
         fault.
         """
-        chosen = "" if self._language() == AUTO_LANGUAGE else self._voice()
+        # A TRANSLATOR chat speaks each target in that language's voice, so
+        # the `voice` setting is skipped there as under `auto`
+        # (docs/live-translator.md 18.6.6, AC-827). Still this one resolver.
+        chosen = ("" if self._language() == AUTO_LANGUAGE
+                  or self._translators.get(chat) is not None
+                  else self._voice())
         if chosen:
             return chosen
         # No language decided yet -- a reply reached without going through
@@ -1817,6 +1896,8 @@ class Hub:
         ws = web.WebSocketResponse(max_msg_size=16 * 1024 * 1024,
                                    heartbeat=20)
         await ws.prepare(request)
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
         session = SatelliteSession(self, ws)
         session.peer = request.remote or ""
         session.listener = listener_of(request)
@@ -1966,6 +2047,7 @@ class Hub:
                      turn_mode=self._turn_mode(),
                      capture_ceiling_ms=self._capture_ceiling_ms(),
                      wake=self.wake_frame(),
+                     translator=self.translator_frame(),
                      chat=self.chat_for(s),
                      session=brain.session_state() if brain else None)
 
@@ -2058,8 +2140,10 @@ class Hub:
         s.chat_by_turn[turn] = chat
         # The chat the OWNER last spoke, typed or messaged in, from any
         # device (docs/messaging.md MS-16): `phone_chat: current` answers a
-        # WhatsApp message there. A scheduled run is not the owner.
-        if s.owner_turn and chat:
+        # WhatsApp message there. A scheduled run is not the owner, and nor
+        # is an interpreted phrase: a translator chat's kind is cached by
+        # every path into its turns before this line (review finding 5).
+        if s.owner_turn and chat and self._translators.get(chat) is None:
             self.last_owner_chat = chat
         # ELAPSED, MEASURED rather than guessed (AC-236). Beside the two
         # dicts above for the same reason they are fixed here: both doors
@@ -2202,6 +2286,18 @@ class Hub:
         # A HEADLESS session (a scheduled run, docs/automations.md AU-5) is
         # not in the room, so it interrupts nothing: a run starting at 09:00
         # must never cut off the owner's own reply (AC-460).
+        # The chat's kind, cached BEFORE the turn is minted, so `_begin_turn`
+        # knows a translator chat (review finding 5). A failed read starts
+        # nothing and says why (D-1).
+        try:
+            await self._translator_for(self.chat_for(s))
+        except Exception as e:                            # noqa: BLE001
+            print(f"[butler] typed: the chat's kind could not be read: "
+                  f"{e!r}", flush=True)
+            await s.send(type="error",
+                         message=f"the conversation could not be read ({e}); "
+                                 f"nothing was started")
+            return
         if not s.headless:
             await self._barge_in()
         turn = self._begin_turn(s)
@@ -2266,8 +2362,11 @@ class Hub:
         # minted (AC-807), so `capture_start` names the new conversation. In
         # brain only there are no conversations and `new` is `screen`.
         w = winner.session
+        # In a translator chat a `new` word is `screen` (18.6.6, AC-833): no
+        # birth, so the exit phrase or the phrase reaches the translator.
         if self._wake_role(winner.word) == "new" and \
-                self.session_brain() is not None:
+                self.session_brain() is not None and \
+                not await self._shows_translator(w):
             try:
                 born = await self._birth_here(w)
             except Exception as e:                    # noqa: BLE001
@@ -2284,16 +2383,42 @@ class Hub:
                   f"{born['id']} in {born['project']} (AC-807)")
         await self._start_capture(w)
 
-    async def _start_capture(self, s: SatelliteSession) -> None:
+    async def _start_capture(self, s: SatelliteSession,
+                             via: str = "wake") -> None:
+        # A TRANSLATOR capture (docs/live-translator.md 18.6.6) when the chat
+        # this turn goes to is a translator chat THIS session shows. Looked
+        # up before the turn is minted, so nothing awaits between the turn
+        # and its pipeline. `via` ("wake", "speech") is for the trace only.
+        try:
+            conv = await self._translator_for(self.chat_for(s))
+        except Exception as e:                            # noqa: BLE001
+            # Nothing is minted yet: refuse loudly, and the page's
+            # `wake_reject` re-arm is the whole recovery (D-1, review
+            # finding 9).
+            print(f"[butler][wake] the chat's kind could not be read: "
+                  f"{e!r}; no capture started", flush=True)
+            await s.send(type="error",
+                         message=f"the conversation could not be read ({e}); "
+                                 f"no capture was started")
+            await s.send(type="wake_reject", reason="busy")
+            return
+        live = conv if conv is not None and s.showing == conv.chat else None
         turn = self._begin_turn(s)
         s.state = CAPTURING
 
         loop = asyncio.get_running_loop()
+        caps = None
+        if live is not None and self._setting("translator_captions"):
+            caps = self._captions(s, turn, live)
+            s.captions[turn] = caps
 
         def on_partial(p):
             asyncio.run_coroutine_threadsafe(
                 s.send_for_turn(turn, type="partial", committed=p.committed,
                                 tentative=p.tentative), loop)
+            if caps is not None:
+                asyncio.run_coroutine_threadsafe(
+                    caps.update(p.committed, p.tentative), loop)
 
         def on_final(final, reason):
             asyncio.run_coroutine_threadsafe(
@@ -2306,14 +2431,23 @@ class Hub:
         # Pruned here as well as in `_recognizer_in_use`, so a daemon that is
         # never dictated to does not hold one dead pipeline per turn.
         self._pipelines = {p for p in self._pipelines if p.uses_recognizer()}
+        if live is not None:
+            # Unpinned: the recognizer hears both sides (18.2); the phrase
+            # ends by `translator_pause` (AC-843).
+            asr_config = replace(self._asr_config(), language=None)
+            policy = endpointing.translator_policy(
+                self._setting("translator_pause"), self.endpointer)
+        else:
+            asr_config, policy = self._asr_config(), self._policy_for_turn()
         s.pipeline = TurnPipeline(
             turn=turn, asr=self.asr, on_partial=on_partial, on_final=on_final,
-            asr_config=self._asr_config(), endpointer=self.endpointer,
-            policy=self._policy_for_turn(), on_closing=on_closing,
-            settings=self.settings)
+            asr_config=asr_config, endpointer=self.endpointer,
+            policy=policy, on_closing=on_closing,
+            settings=self.settings, clock=self.pipeline_clock)
 
         self._pipelines.add(s.pipeline)
-        trace.trace("capture_start", turn=turn, device=s.device_id[:8])
+        trace.trace("capture_start", turn=turn, device=s.device_id[:8],
+                    via=via)
         # `chat` NAMES THE CONVERSATION THIS SPOKEN TURN IS IN (AC-246). The
         # frame that says "you won arbitration, start streaming" is the first
         # thing a device learns about its own turn, and what it starts may be
@@ -3009,6 +3143,20 @@ class Hub:
         brain = self.session_brain()
         if brain is None:
             return None
+        # HELD first, without moving the pointer, so its origin comes from
+        # the held record and telling the two kinds apart costs no second
+        # walk of the records (review finding 8). A TRANSLATOR chat stays
+        # held -- readable, appendable -- and is never made current (18.6.3,
+        # finding 4), so the `chat_for` fallback can never put another
+        # device's turn in it; nothing the owner is in has changed, so the
+        # history stays.
+        held = brain.session_open(chat_id, limit=limit, focus=False)
+        if held is None:
+            return None
+        origin = held.get("origin")
+        if isinstance(origin, dict) and \
+                origin.get("kind") == chats_mod.TRANSLATOR_ORIGIN:
+            return held
         opened = brain.session_open(chat_id, limit=limit)
         if opened is None:
             return None
@@ -3175,8 +3323,11 @@ class Hub:
         row = self.shortcuts.row_for(path)
         if row is None:
             raise KeyError(f"no project row for {path!r}")
-        newest = await asyncio.to_thread(
-            brain.session_list, 1, self.project_filter(row.id))
+        # The newest NON-translator chat (18.6.6, finding 4): a translator
+        # chat is never the one navigation lands in.
+        listed = await asyncio.to_thread(
+            brain.session_list, None, self.project_filter(row.id))
+        newest = [c for c in listed if not chats_mod.is_translator_chat(c)]
         if newest:
             if self.open_conversation(newest[0]["id"]) is None:
                 raise KeyError(f"no conversation {newest[0]['id']!r}")
@@ -3332,7 +3483,10 @@ class Hub:
             s = self.desk_session()
             if s is None:
                 return "no desk"
-            if s.state == IDLE and s.turn is None:
+            # A desk SHOWING a translator chat is busy: no reminder is said
+            # into an interpreted conversation (18.6.6, finding 19).
+            if s.state == IDLE and s.turn is None and \
+                    not await self._shows_translator(s):
                 break
             if waited >= ANNOUNCE_WAIT_S:
                 return (f"dropped: the desk stayed busy for "
@@ -3681,6 +3835,38 @@ class Hub:
                     first_partial_ms=final.first_partial_ms,
                     finalize_ms=final.finalize_ms,
                     lang=final.lang or "-", tail=trace.tail(text))
+
+        # A TRANSLATOR CHAT'S UTTERANCE GOES TO THE TRANSLATOR (AC-828,
+        # docs/live-translator.md 18.6.6), before anything below can claim
+        # it: keyed on the chat's ORIGIN, never on the text, so no
+        # daemon-answered kind, `WORK_REASONS` or `_reply` is reachable in a
+        # translator chat -- disjoint by construction. Only for the session
+        # that SHOWS it (finding 4); any other turn there is re-armed.
+        chat = s.chat_by_turn.get(turn, "")
+        try:
+            conv = await self._translator_for(chat)
+        except Exception as e:                            # noqa: BLE001
+            # Unknown kind: neither answered nor translated, and never a
+            # turn left hanging (D-1, review finding 9).
+            print(f"[butler] turn {turn}: the kind of chat {chat} could not "
+                  f"be read ({e!r}); the turn is re-armed", flush=True)
+            await s.send_for_turn(turn, type="error",
+                                  message=f"the conversation could not be "
+                                          f"read ({e}); nothing was answered")
+            s._rearm(turn)
+            return
+        if conv is not None:
+            if s.showing != chat or reason in WORK_REASONS:
+                print(f"[butler] turn {turn}: a {reason!r} turn in translator "
+                      f"chat {chat} from a session showing {s.showing!r} is "
+                      f"neither answered nor translated (live-translator.md "
+                      f"18.6.6)", flush=True)
+                s._rearm(turn)
+                return
+            s.state = THINKING
+            s.reply_task = asyncio.create_task(
+                self._translator_turn(s, turn, final, reason, conv))
+            return
 
         # WHAT LANGUAGE THIS TURN IS IN, decided once and here (AC-209).
         # Before every branch below, because all six of them SPEAK -- the ASR
@@ -4553,6 +4739,9 @@ class Hub:
             await voice.stop()
             s.voices.pop(turn, None)
             await self._mark_unspoken(s, turn, voice, started_ms)
+            # A title, when the owner asked for them (docs/chat-titles.md
+            # TT-2). Started, never awaited: nothing below waits on a model.
+            self._title_soon(voice.chat)
             # A question outlives nothing (AC-234). Every ending arrives here
             # -- answered, stopped, failed, barged in on -- and each of them
             # has already taken the child that raised the dialog, so a card
@@ -4579,6 +4768,57 @@ class Hub:
                 # (D-39) -- and skipping it then costs nothing, because the
                 # session that moved on has its own terminal path.
                 s._rearm(turn)
+
+    def _title_soon(self, chat_id: str) -> None:
+        """Start writing this chat's title, if it should have one now
+        (docs/chat-titles.md TT-2): `chat_titles` is `smart`, the brain keeps
+        conversations, the record says it is untitled and titleable
+        (`title_source`), and no request for it is already in flight."""
+        if not chat_id or chat_id in self._titling or self.settings is None:
+            return
+        if self.settings.get("chat_titles") != "smart":
+            return
+        # Through the host, `_agent_finished`'s route to the record. Called
+        # from `_reply`'s `finally` BEFORE the re-arm, so whatever the read
+        # hits is a log line and never the microphone (D-1).
+        host = getattr(self.session_brain(), "host", None)
+        try:
+            source = host.title_source(chat_id) if host is not None else None
+        except Exception as e:                            # noqa: BLE001
+            print(f"[butler] conversation {chat_id} cannot be titled: "
+                  f"{e!r} (docs/chat-titles.md TT-7)", flush=True)
+            return
+        if source is None:
+            return
+        self._titling.add(chat_id)
+        task = asyncio.get_running_loop().create_task(
+            self._write_title(host, chat_id, source))
+        self._title_tasks.add(task)
+        task.add_done_callback(self._title_tasks.discard)
+
+    async def _write_title(self, host, chat_id: str,
+                           source: tuple[str, str]) -> None:
+        """Ask, keep, tell every device (TT-3..TT-6). Any failure is one log
+        line naming the chat and nothing is stored (TT-7, AC-865)."""
+        try:
+            if self.titler is None:
+                if self.connections is None:
+                    raise LookupError("this daemon has no connections to ask "
+                                      "a model through")
+                self.titler = chat_titles.Titler(
+                    connections_mod.SettingsResolver(self.connections,
+                                                     self.settings))
+            title = chat_titles.clean(await self.titler(*source))
+            if not title:
+                raise ValueError("the model answered no title")
+            if host.set_auto_title(chat_id, title, source):
+                await self.broadcast(type="chat_titled", chat=chat_id,
+                                     title=title)
+        except Exception as e:                            # noqa: BLE001
+            print(f"[butler] conversation {chat_id} keeps its first words as "
+                  f"its title: {e!r} (docs/chat-titles.md TT-7)", flush=True)
+        finally:
+            self._titling.discard(chat_id)
 
     async def _mark_unspoken(self, s: SatelliteSession, turn: int,
                              voice: _TurnVoice, started_ms: int) -> None:
@@ -4920,7 +5160,7 @@ class Hub:
         # `synthesize` call below -- the raw setting -- so a blank voice meant
         # the wire named the language's voice and the engine was handed "" and
         # used its own English default.
-        voice = self._voice_for(s.language)
+        voice = self._voice_for(s.language, s.chat_by_turn.get(turn, ""))
         try:
             # Segment by segment, first one capped (4.7). Synthesizing the
             # whole reply as one unit would both blow AC-4 on a long opener
@@ -4994,7 +5234,7 @@ class Hub:
         s.speaking_started = True
         # The SAME call `_speak` makes, on the same `s.language`, so what is
         # announced and what is synthesized are one value (AC-212).
-        voice = self._voice_for(s.language)
+        voice = self._voice_for(s.language, s.chat_by_turn.get(turn, ""))
         await s.send_for_turn(turn, type="speak_start",
                               voice=voice,
                               # AC-160. The language of the VOICE, so the wire
@@ -5011,6 +5251,467 @@ class Hub:
             return
         s.speaking_started = False
         await s.send_for_turn(turn, type="speak_end", truncated=truncated)
+
+    # -- the live translator (docs/live-translator.md 18.6.2, 18.6.4, 18.6.6) #
+    def translator_frame(self) -> dict:
+        """THE ONE BUILDER of `ready.translator` and of the `translator`
+        broadcast (18.6.2, the `wake_frame` precedent). `on` is the setting,
+        a brain that keeps conversations and no STATIC problem; the engine's
+        health shows in `state`/`state_text` and never turns it off
+        (finding 1). Names no setting (AC-41, AC-826)."""
+        problem = (self.settings.translator_problem(
+            self.asr.info.get("languages") or [],
+            ports.voice_languages(self.tts.info))
+            if self.settings is not None else "")
+        where = self._setting("translator_where")
+        engine = self.translator_engine
+        if where == "device":
+            state, state_text = "device", ""
+        elif engine is None:
+            state, state_text = "off", ""
+        else:
+            state, state_text = engine.state, engine.problem
+        return {
+            "on": (bool(self._setting("translator_enabled"))
+                   and self.session_brain() is not None and problem == ""),
+            "problem": problem,
+            "where": where,
+            "state": state,
+            "state_text": state_text,
+            "pair": [dict(side) for side in self.TRANSLATOR_PAIR],
+            "listen_while_speaking": bool(
+                self._setting("translator_talk_over")),
+            "detector": dict(translator_live.DETECTOR),
+            "engine": (dict(self.TRANSLATOR_DEVICE_ENGINE)
+                       if where == "device" else None),
+        }
+
+    def _on_translator_setting(self, key: str, _value) -> None:
+        """`Settings.on_change` listener: synchronous and possibly off the
+        loop, so it only schedules (the `whatsapp._on_setting` precedent)."""
+        if key in self.TRANSLATOR_SETTINGS:
+            self.translator_state_changed()
+
+    def translator_state_changed(self) -> None:
+        """`translator.Engine(on_state=)`: the engine's state moved (ready,
+        failed, off), so `ready.translator.state` did too. May run off the
+        loop, so it only schedules, like the settings listener above."""
+        if self._loop is None:
+            return
+        self._loop.call_soon_threadsafe(
+            lambda: self._translator_task(self.translator_changed()))
+
+    def _translator_task(self, coro) -> None:
+        task = self._loop.create_task(coro)
+        self._translator_tasks.add(task)
+        task.add_done_callback(self._translator_tasks.discard)
+
+    async def translator_changed(self) -> None:
+        """Tell every page what `ready.translator` would say now."""
+        await self.broadcast(type="translator", **self.translator_frame())
+
+    async def _translator_for(self, chat_id):
+        """The chat's `Conversation` when it is a translator chat, else None
+        (also for a frame's `chat` that is not a non-empty string); its
+        origin read once per chat, off the loop (18.6.6)."""
+        if not isinstance(chat_id, str) or not chat_id:
+            return None
+        if chat_id in self._translators:
+            return self._translators[chat_id]
+        brain = self.session_brain()
+        if brain is None:
+            return None
+        origin = await asyncio.to_thread(brain.chat_origin, chat_id)
+        conv = (translator_live.Conversation(chat_id)
+                if isinstance(origin, dict)
+                and origin.get("kind") == chats_mod.TRANSLATOR_ORIGIN
+                else None)
+        return self._translators.setdefault(chat_id, conv)
+
+    async def _shows_translator(self, s: SatelliteSession) -> bool:
+        return bool(s.showing) and \
+            await self._translator_for(s.showing) is not None
+
+    def _captions(self, s: SatelliteSession, turn: int,
+                  conv: translator_live.Conversation):
+        """One translator capture's live line (AC-836): the hub's own
+        translate, the chat's direction rule, and a `translator_caption`
+        frame for this turn."""
+        return translator_live.Captions(
+            translate=lambda text, src, tgt: self._translate_text(
+                s, turn, text, src, tgt, purpose="caption"),
+            decide_dir=lambda text: translator.decide(
+                text, conv.previous, conv.forced),
+            send=lambda fixed, live, src, tgt: s.send_for_turn(
+                turn, type="translator_caption", fixed=fixed, live=live,
+                src=src, tgt=tgt))
+
+    async def _translate_text(self, s: SatelliteSession, turn: int,
+                              text: str, src: str, tgt: str, *,
+                              purpose: str) -> str:
+        """One translation, on the desk engine or the device -- picked per
+        request from `translator_where`, never both, never one after the
+        other (AC-842). The HUB cleans it and collapses a repeated answer
+        (AC-838, on the caller) and caches it, for desk and device alike.
+        Raises `TranslateError` (and `Superseded` for a caption)."""
+        caption = purpose == "caption"
+        if not caption:
+            hit = self._phrase_cache.get(src, tgt, text)
+            if hit is not None:
+                return hit
+        if self._setting("translator_where") == "device":
+            raw = await self._device_translate(s, turn, text, src, tgt,
+                                               purpose=purpose)
+        elif self.translate is None:
+            raise translator.TranslateError(
+                "this daemon was built without a translation engine")
+        else:
+            raw = await self.translate(text, src, tgt, caption=caption)
+        out = translator.collapse_repeat(text, translator.clean(raw))
+        if not out:
+            raise translator.TranslateError(
+                "the translation engine answered nothing")
+        if not caption:
+            self._phrase_cache.put(src, tgt, text, out)
+        return out
+
+    async def _device_translate(self, s: SatelliteSession, turn: int,
+                                text: str, src: str, tgt: str, *,
+                                purpose: str) -> str:
+        """Device mode (18.6.4, AC-842): the PAGE translates. The rid is the
+        daemon's and the wait is the session's; a timeout is a
+        `TranslateError`, and the rid is remembered as ended either way."""
+        self._translate_rids += 1
+        rid = f"tr-{self._translate_rids}"
+        wait = asyncio.get_running_loop().create_future()
+        s.translate_waits[rid] = wait
+        timeout = (translator_live.DEVICE_CAPTION_S if purpose == "caption"
+                   else translator_live.DEVICE_TRANSLATE_S)
+        try:
+            await s.send_for_turn(turn, type="translate_request", rid=rid,
+                                  text=text, src=src, tgt=tgt,
+                                  purpose=purpose)
+            return await asyncio.wait_for(wait, timeout=timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            raise translator.TranslateError(
+                f"the device did not translate within {timeout:g} s") from None
+        finally:
+            s.translate_waits.pop(rid, None)
+            s.translate_ended.append(rid)
+
+    async def _translate_result(self, s: SatelliteSession, m: dict) -> None:
+        """`{type:"translate_result", rid, text}` or `{..., rid, error}`:
+        the page's answer to one `translate_request` (AC-842)."""
+        rid = m.get("rid")
+        wait = s.translate_waits.get(rid) if isinstance(rid, str) else None
+        if wait is None:
+            if isinstance(rid, str) and rid in s.translate_ended:
+                print(f"[butler] translate_result {rid}: its wait already "
+                      f"ended; dropped", flush=True)
+                return
+            await s.send(type="error",
+                         message=f"translate_result names {rid!r}, which "
+                                 f"this daemon is not waiting for")
+            return
+        error, text = m.get("error"), m.get("text")
+        if isinstance(error, str) and error:
+            if not wait.done():
+                wait.set_exception(translator.TranslateError(error))
+        elif isinstance(text, str):
+            if not wait.done():
+                wait.set_result(text)
+        else:
+            await s.send(type="error",
+                         message="translate_result needs a text string or "
+                                 "an error string")
+
+    async def _translator_speech(self, s: SatelliteSession, m: dict) -> None:
+        """`{type:"translator_speech", chat, score, ts_ms}`: the view's
+        speech detector fired (AC-843), answered by the state table of
+        18.6.6. Only this session's own `abandon()` is used, never
+        `_barge_in` (finding 7): a phrase on one device never cuts another
+        device's turn. The engine's state is not checked (finding 1)."""
+        chat = m.get("chat")
+        conv = await self._translator_for(chat)
+        if conv is None or s.showing != chat or \
+                not self._setting("translator_enabled"):
+            await s.send(type="wake_reject", reason="not_translator")
+            return
+        # `s.state` is this device's front door in ANY chat: a coding turn
+        # still thinking or speaking in another chat is not this chat's, so
+        # the speech starts a capture as from IDLE and abandons nothing
+        # there (review finding 2). A capture open anywhere holds the
+        # microphone, so it stays busy.
+        if s.state == IDLE or (s.state != CAPTURING
+                               and s.chat_by_turn.get(s.turn) != chat):
+            await self._start_capture(s, via="speech")
+            return
+        if s.state == THINKING:
+            p = conv.pending
+            if p is not None and p.session is s and \
+                    p.clock() - p.last_voice_t <= \
+                    translator_live.JOIN_MS / 1000.0:
+                # JOIN (AC-844): the phrase not yet recorded becomes the
+                # prefix of THIS device's next capture (review finding 7);
+                # its turn ends through its own front door.
+                await s.abandon(p.turn if p.turn != s.turn else None)
+                await self._start_capture(s, via="speech")
+                if s.state == CAPTURING:
+                    conv.prefixes[s.turn] = p.text
+                return
+            await s.send(type="wake_reject", reason="busy")
+            return
+        if s.state == SPEAKING:
+            if self._setting("translator_talk_over"):
+                # AC-845: talking over the voice is a NEW phrase, never a join.
+                await s.abandon()
+                await self._start_capture(s, via="speech")
+                return
+            await s.send(type="wake_reject", reason="speaking")
+            return
+        await s.send(type="wake_reject", reason="busy")
+
+    async def _translator_side(self, s: SatelliteSession, m: dict) -> None:
+        """`{type:"translator_side", chat, lang}`: the NEXT phrase's source
+        language, "en" | "pt" | null (AC-831)."""
+        chat, lang = m.get("chat"), m.get("lang")
+        conv = await self._translator_for(chat)
+        if conv is None:
+            await s.send(type="error",
+                         message=f"translator_side names {chat!r}, which is "
+                                 f"not a translator conversation")
+            return
+        if lang is not None and lang not in translator.LANGS:
+            await s.send(type="error",
+                         message=f"translator_side lang must be one of "
+                                 f"{list(translator.LANGS)} or null, not "
+                                 f"{lang!r}")
+            return
+        conv.forced = lang
+        await self.broadcast(type="translator_state", chat=chat, next=lang)
+
+    async def _translator_redo(self, s: SatelliteSession, m: dict) -> None:
+        """`{type:"translator_redo", chat, msg}`: re-translate the last
+        phrase the other way (AC-832, finding 15), on `reply_task` like any
+        turn, through this session's own front door."""
+        chat, msg = m.get("chat"), m.get("msg")
+        conv = await self._translator_for(chat)
+        if conv is None or s.showing != chat:
+            await s.send(type="error",
+                         message=f"translator_redo names {chat!r}, which is "
+                                 f"not a translator conversation on this "
+                                 f"screen")
+            return
+        last = await asyncio.to_thread(self.session_brain().last_translation,
+                                       chat)
+        if last is None or not isinstance(msg, str) or last["msg"] != msg:
+            await s.send(type="error",
+                         message=f"translator_redo names {msg!r}, which is "
+                                 f"not the last translation in this "
+                                 f"conversation; nothing was redone")
+            return
+        # Only a turn of THIS chat, or an open capture (it holds the
+        # microphone), is abandoned; a turn thinking or speaking in another
+        # chat on this device keeps running (review finding 2).
+        if s.state == CAPTURING or (s.state != IDLE
+                                    and s.chat_by_turn.get(s.turn) == chat):
+            await s.abandon()
+        turn = self._begin_turn(s)
+        s.state = THINKING
+        s.reply_task = asyncio.create_task(
+            self._translator_redo_turn(s, turn, last, conv))
+
+    async def _translator_exit(self, s: SatelliteSession, m: dict) -> None:
+        """`{type:"translator_exit", chat}`: the close button (AC-833). A
+        turn in flight there ends first, through `stop_conversation`."""
+        chat = m.get("chat")
+        conv = await self._translator_for(chat)
+        if conv is None:
+            await s.send(type="error",
+                         message=f"translator_exit names {chat!r}, which is "
+                                 f"not a translator conversation")
+            return
+        try:
+            await self.stop_conversation(chat)
+        except LookupError:
+            pass                                  # nothing was in flight
+        await self._translator_end_state(chat, "closed")
+
+    async def _translator_end_state(self, chat: str, why: str) -> None:
+        """End a translator session: its runtime state goes (the kind cache
+        stays), and every page showing it leaves the view (18.6.4)."""
+        if self._translators.get(chat) is not None:
+            self._translators[chat] = translator_live.Conversation(chat)
+        await self.broadcast(type="translator_ended", chat=chat, why=why)
+
+    async def _translator_turn(self, s: SatelliteSession, turn: int, final,
+                               reason: str,
+                               conv: translator_live.Conversation) -> None:
+        """ONE translator phrase (18.6.6): never the brain, never a tool,
+        never `hub.history` (AC-828). Every exit goes through the one
+        `finally` (`_translator_finish`), which re-arms (AC-830)."""
+        d = pending = None
+        # The capture is over: a caption still in flight would land after
+        # this phrase's `translation` frame (review finding 6).
+        s._close_captions(turn)
+        try:
+            heard = translator.clean(final.text or "")
+            # THIS turn's joined prefix, never another device's (finding 7).
+            prefix = conv.prefixes.pop(turn, "")
+            part = translator.clean(settings_mod.strip_wake_phrase(heard))
+            text = translator.clean(f"{prefix} {part}")
+            # FIRST (finding 6), so the join window covers the whole THINKING
+            # span: translation and grace. A typed turn has no voice to time
+            # a join from, so it never holds one. Held in a local too: the
+            # slot may hold another device's phrase by the time this one is
+            # recorded (review finding 7).
+            pipeline = (s.pipeline if s.pipeline is not None
+                        and s.pipeline.turn == turn else None)
+            voiced = pipeline.last_voice_at() if pipeline is not None else None
+            if voiced is not None:
+                pending = conv.pending = translator_live.Pending(
+                    turn, s, text, voiced, pipeline.clock)
+            if final.failed:
+                print(f"[butler] turn {turn}: the recognizer failed to "
+                      f"finalize a translator phrase (D-26)", flush=True)
+                s.language = conv.previous
+                await self._speak(s, turn,
+                                  dialogue.line(self.ASR_FAILED, s.language),
+                                  "reflex")
+                return
+            if not text:
+                return
+            if settings_mod.spoken_translator_exit(heard):
+                # Ended by THIS turn's own `finally` (finding 14), never by
+                # `stop_conversation` from inside its own task.
+                conv.ending = "spoken"
+                return
+            forced, conv.forced = conv.forced, None
+            if forced is not None:
+                await self.broadcast(type="translator_state", chat=conv.chat,
+                                     next=None)
+            # A join whose halves are confidently in DIFFERENT languages is
+            # two phrases, each in its own direction (section 15).
+            phrases = [text]
+            if prefix and part and self._two_languages(prefix, part):
+                phrases, forced = [prefix, part], None
+            purpose = "typed" if reason == "typed" else "final"
+            for i, phrase in enumerate(phrases):
+                d = translator.decide(phrase, conv.previous, forced)
+                out = await self._translate_text(s, turn, phrase, d.src,
+                                                 d.tgt, purpose=purpose)
+                if i == 0:
+                    await self._translator_grace(pending)
+                    if conv.pending is pending:
+                        conv.pending = None
+                await self._translator_said(s, turn, conv, phrase, out, d,
+                                            speak=reason != "typed")
+        except translator.TranslateError as e:
+            await self._translator_failed(s, turn, d, e)
+        except Exception as e:                            # noqa: BLE001
+            # Not the engine's failure -- the record, a frame, a bug -- and
+            # still never a silent end (review finding 3, D-1).
+            await self._translator_failed(s, turn, d, e, unexpected=True)
+        finally:
+            await self._translator_finish(s, turn, conv)
+
+    @staticmethod
+    def _two_languages(prefix: str, part: str) -> bool:
+        # Unforced, so `decide` always answers a confidence.
+        a = translator.decide(prefix, None, None)
+        b = translator.decide(part, None, None)
+        return (min(a.confidence, b.confidence) >= translator.LANGUAGE_FLOOR
+                and a.src != b.src)
+
+    async def _translator_grace(self, pending) -> None:
+        """Wait until `GRACE_MS[translator_pause]` has passed since the
+        phrase's last voice, on the pipeline's own clock (finding 17)."""
+        if pending is None:
+            return
+        grace = translator_live.GRACE_MS[
+            self._setting("translator_pause")] / 1000.0
+        while True:
+            left = grace - (pending.clock() - pending.last_voice_t)
+            if left <= 0:
+                return
+            await asyncio.sleep(min(left, 0.05))
+
+    async def _translator_redo_turn(self, s: SatelliteSession, turn: int,
+                                    last: dict,
+                                    conv: translator_live.Conversation
+                                    ) -> None:
+        """The redo's turn (AC-832): the last original, from its target to
+        its source, APPENDED with `redoes`; the same one `finally`."""
+        d = translator.Decision(last["tgt"], last["src"], None, "redo")
+        try:
+            out = await self._translate_text(s, turn, last["original"],
+                                             d.src, d.tgt, purpose="redo")
+            await self._translator_said(s, turn, conv, last["original"], out,
+                                        d, speak=True, redoes=last["msg"])
+        except translator.TranslateError as e:
+            await self._translator_failed(s, turn, d, e)
+        except Exception as e:                            # noqa: BLE001
+            await self._translator_failed(s, turn, d, e, unexpected=True)
+        finally:
+            await self._translator_finish(s, turn, conv)
+
+    async def _translator_said(self, s: SatelliteSession, turn: int,
+                               conv: translator_live.Conversation,
+                               original: str, out: str, d, *, speak: bool,
+                               redoes: str | None = None) -> None:
+        """Record the pair, show it, and speak it in the target's voice
+        (AC-827). Typed text is shown, not spoken (AC-835)."""
+        rec = await asyncio.to_thread(
+            self.session_brain().record_translation, conv.chat, original,
+            out, d.src, d.tgt, redoes)
+        await s.send_for_turn(turn, type="translation", msg=rec["msg"],
+                              orig_msg=rec["orig_msg"], original=original,
+                              text=out, src=d.src, tgt=d.tgt, redoes=redoes)
+        conv.previous = d.src
+        s.language = d.tgt
+        if speak and not await self._speak(s, turn, out, "translator",
+                                           keep=False) and s.owns(turn):
+            # A dead segment (the `error` frame says why): shown, not heard.
+            await s.send_for_turn(turn, type="translator_failed",
+                                  stage="speech", message="speech failed")
+
+    async def _translator_failed(self, s: SatelliteSession, turn: int, d,
+                                 e: Exception, *,
+                                 unexpected: bool = False) -> None:
+        """AC-837: shown and said, in the language the speaker used
+        (finding 19); no other engine is tried, and the turn's `finally`
+        re-arms. `unexpected` is any other exception (review finding 3):
+        logged with its type, said the same way; the frame's `stage` keeps
+        its frozen values (18.6.4)."""
+        stage = ("device" if self._setting("translator_where") == "device"
+                 else "engine")
+        if unexpected:
+            print(f"[butler] turn {turn}: the translator turn failed "
+                  f"unexpectedly: {e!r}", flush=True)
+        else:
+            print(f"[butler] turn {turn}: translation failed ({stage}): {e}",
+                  flush=True)
+        if d is not None:
+            s.language = d.src
+        line = dialogue.line(self.TRANSLATE_FAILED, s.language)
+        await s.send_for_turn(turn, type="translator_failed", stage=stage,
+                              message=line)
+        await self._speak(s, turn, line, "reflex", keep=False)
+
+    async def _translator_finish(self, s: SatelliteSession, turn: int,
+                                 conv: translator_live.Conversation) -> None:
+        """The one exit of a translator turn (D-1, AC-830): captions closed,
+        its own pending phrase cleared, the voice ended and played out, the
+        turn re-armed -- and LAST, a spoken exit ends the session."""
+        s._close_captions(turn)
+        if conv.pending is not None and conv.pending.turn == turn:
+            conv.pending = None
+        if s.owns(turn):
+            await self._end_speaking(s, turn)
+            await self._await_playback(s, turn)
+            s._rearm(turn)
+        if conv.ending == "spoken":
+            await self._translator_end_state(conv.chat, "spoken")
 
 
 def attach(app: web.Application, hub: Hub) -> None:

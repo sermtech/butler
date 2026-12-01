@@ -188,7 +188,7 @@ WANT = [
     ("#modelBtn", "the model chip in the composer's row (AC-688)"),
     ("#agentBtn", "the agent chip in the composer's row (AC-688)"),
     ("#attached", "what is attached (AC-205)"),
-    ("#chatSearch", "search past conversations (AC-188)"),
+    ("#palette", "the command palette, Ctrl+K (docs/command-palette.md)"),
     ("#errStrip", "the error summary strip (mocks/q-familiar.html item 3)"),
     # docs/filing-and-pacing.md 8 (AC-172: the probes move with the markup).
     # `#groupBtn`, the rail's tiles and "All chats" went with the flat list;
@@ -207,7 +207,7 @@ WANT = [
     ("#panelBtn", "the one panel toggle (AC-699)"),
     ("#acctBtn", "the account row (AC-686)"),
     ("#acctPop", "the account menu (AC-686)"),
-    ("#searchRow", "the sidebar's Search row (AC-188)"),
+    ("#searchRow", "the sidebar's Search row, opens the palette (AC-895)"),
     ("#diagSheet", "the Diagnostics sheet (AC-707)"),
     ("#keysSheet", "the Keyboard shortcuts sheet (AC-708)"),
     # docs/lantern-ui.md Step 3c (AC-711): the composer and the conversation.
@@ -256,10 +256,18 @@ def _open_menu_item(page, item: str) -> None:
 
 
 def _open_search(page) -> None:
-    """The Search row becomes the field when pressed (lantern-ui section 4)."""
-    if not page.is_visible("#chatSearch"):
-        page.click("#searchRow")
-        page.wait_for_timeout(200)
+    """The Search row opens the command palette (docs/command-palette.md
+    AC-895); a phone's drawer is opened first, because the row lives in it."""
+    if page.is_visible("#palInput"):
+        return
+    # A shut phone drawer is off-canvas by transform, which still counts as
+    # "visible"; the page's own flag says whether it is open.
+    phone = page.evaluate("() => matchMedia('(max-width: 900px)').matches")
+    if phone and page.evaluate("() => document.documentElement.dataset.drawer") != "open":
+        page.click("#burger")
+        page.wait_for_timeout(400)
+    page.click("#searchRow")
+    page.wait_for_timeout(200)
 
 
 def _end_turns_early(url: str) -> None:
@@ -1143,61 +1151,55 @@ def main() -> int:
                 f"({tip})")
 
         # ------------------------------------------------------------------ #
-        # SEARCHING THEM (AC-185..AC-188, docs/chat-search.md)
+        # SEARCHING THEM: the command palette (docs/command-palette.md
+        # AC-884, AC-893, AC-895; the daemon's rule is AC-185..AC-187)
         #
-        # READ-ONLY, like the block above: typing in the box issues
-        # `GET /api/chats?q=`, which changes nothing. The box is CLEARED at
-        # the end, because the next block reads the same list.
+        # READ-ONLY, like the block above: typing in the palette issues
+        # `GET /api/chats?q=`, which changes nothing. The palette is closed
+        # with Escape at the end, which must not touch the draft or a turn.
         #
-        # What only a browser can see here: that a content match draws its
-        # snippet, that the day headings COLLAPSE when the list empties, and
-        # that a query matching nothing says so instead of leaving a blank
-        # column -- the three things a route test cannot reach.
+        # What only a browser can see here: that the Search row opens it,
+        # that a word from a title finds that chat under "Chats", and that a
+        # query matching nothing says so instead of a blank list.
         # ------------------------------------------------------------------ #
-        print("=== searching past conversations (AC-188) ===")
+        print("=== searching past conversations: the palette (AC-884) ===")
         if served:
-            def chat_rows():
-                return page.evaluate("""() => ({
-                  rows: [...document.querySelectorAll('#chatList .chatrow')]
-                    .map(r => ({t: (r.querySelector('.t')||{}).textContent || '',
-                                s: (r.querySelector('.s')||{}).textContent || ''})),
-                  heads: document.querySelectorAll('#chatList .sb-head').length,
-                  note: document.getElementById('chatsNote').textContent,
-                  empty: !document.getElementById('chatsEmpty').hidden,
-                })""")
-            base = chat_rows()
+            def chat_hits():
+                return page.evaluate("""() => {
+                  const g = [...document.querySelectorAll('#palList .palgroup')]
+                    .find(x => (x.querySelector('.palhead')||{}).textContent === 'Chats');
+                  return {
+                    rows: g ? [...g.querySelectorAll('.palopt')].map(o => ({
+                      t: (o.querySelector('.pl')||{}).textContent || '',
+                      s: (o.querySelector('.pn')||{}).textContent || ''})) : [],
+                    none: !!document.querySelector('#palList .palnone'),
+                  };
+                }""")
             # A word out of the NEWEST conversation's own title, so the query
             # is guaranteed to match something on any daemon this is pointed
             # at rather than being a fixture's word hardcoded here.
             word = next((w for w in (served[0].get("title") or "").split()
                          if len(w) > 4), "")
             _open_search(page)
+            verdict(page.is_visible("#palInput"), "the Search row opens the palette")
             if word:
-                page.fill("#chatSearch", word)
+                page.fill("#palInput", word)
                 page.wait_for_timeout(900)
-                hit = chat_rows()
-                print(f"  {word!r}: {len(base['rows'])} rows -> "
-                      f"{len(hit['rows'])}, note {hit['note']!r}, "
-                      f"{sum(1 for r in hit['rows'] if r['s'])} with a snippet")
+                hit = chat_hits()
+                print(f"  {word!r}: {len(hit['rows'])} chat row(s), "
+                      f"{sum(1 for r in hit['rows'] if r['s'])} with a note")
                 verdict(hit["rows"],
                         "a word from the newest title still finds it")
             else:
                 print("  SKIP: no conversation here has a title to search for")
-            page.fill("#chatSearch", "zzzz-no-such-conversation")
+            page.fill("#palInput", "zzzz-no-such-conversation")
             page.wait_for_timeout(900)
-            none = chat_rows()
-            print(f"  nothing matched: {len(none['rows'])} rows, "
-                  f"{none['heads']} day heading(s), note {none['note']!r}, "
-                  f"empty line shown={none['empty']}")
-            verdict(not none["rows"] and not none["heads"] and none["empty"],
-                    "on a no-match search the list empties, the headings go, "
-                    "and the page says so")
-            page.fill("#chatSearch", "")
-            page.wait_for_timeout(900)
-            back = chat_rows()
-            verdict(len(back["rows"]) == len(base["rows"]),
-                    f"clearing the search box puts the whole list back "
-                    f"({len(back['rows'])} of {len(base['rows'])})")
+            none = chat_hits()
+            verdict(not none["rows"] and none["none"],
+                    "on a no-match search the palette says Nothing matched")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(200)
+            verdict(not page.is_visible("#palInput"), "Escape closes the palette")
         else:
             print("  SKIP: this daemon serves no conversations to search")
 

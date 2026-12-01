@@ -2994,6 +2994,14 @@ export function mountSettings({ root, navRoot, sheet, back, scroller,
   return {
     refresh, applyChanged, showMode, stopAudition,
     focusSearch: () => { if (search) { search.focus(); search.select(); } },
+    // The palette's "Search settings for X" (docs/command-palette.md CP-5):
+    // the box is filled and the input event runs the sheet's own search.
+    searchFor: (q) => {
+      if (!search) return;
+      search.value = q;
+      search.dispatchEvent(new Event("input"));
+      search.focus();
+    },
     set: (key, value) => commit(key, value),
     resetAll: armedResetAll,
     reveal,

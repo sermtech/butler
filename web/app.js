@@ -28,6 +28,8 @@ import { renderChatArtifact } from "./artifacts.js";
 import { mountLibrary } from "./library.js";
 import { mountAutomations } from "./automations.js";
 import { mountTerminals } from "./terminal.js";
+import { mountPalette } from "./palette.js";
+import { mountTranslator } from "./translator.js";
 
 const $ = (id) => document.getElementById(id);
 // THE FILE EXPLORER (docs/file-explorer.md, AC-303..AC-315), mounted FIRST so
@@ -93,6 +95,39 @@ const library = mountLibrary({
   modal: (dlg, close) => modal(dlg, close),
   toast: (text) => toast(text),
 });
+// THE COMMAND PALETTE, Ctrl+K and the sidebar's Search row
+// (docs/command-palette.md). It owns no rule: every row is the daemon's
+// answer or a function a button here already calls (D-18), read at call time.
+const palette = mountPalette({
+  chats: () => chats,
+  onScreen: () => liveChatId,
+  chatWhen: (at) => chatWhen(at),
+  openChat: (id) => openChat(id),
+  recipes: () => library.recipeList(),
+  loadRecipe: (r) => library.loadRecipe(r),
+  runRecipe: (r) => library.runRecipe(r),
+  newRecipe: () => library.newRecipe(""),
+  saveDraft: () => library.newRecipe(composerInput.value),
+  hasDraft: () => composerInput.value.trim() !== "",
+  projects: () => (shortcuts && shortcuts.rows) || [],
+  projectName: (row) => projectName(row),
+  agents: () => (shortcuts && shortcuts.agents) || [],
+  folderApp: () => (shortcuts && shortcuts.folder_app) || "",
+  newChatIn: (id) => gatedNewChat(() => id, (pid) => newChatFrom(
+    $("newChat"), $("newChat").querySelector(".lbl"), pid))(),
+  openTerminal: (row, agent) => openTerminal(row, agent),
+  openFolder: (row) => openFolder(row),
+  actions: () => paletteActions(),
+  searchSettings: (q) => { openPanel(true); settings.searchFor(q); },
+  closeDrawer: () => closeDrawer(),
+  closePops: () => closeShellPops(),
+  // Where focus goes when the opener sits in a now-shut phone drawer: the
+  // sheets' own fallback.
+  focusFallback: () => (DRAWER_Q.matches ? $("burger") : $("input")),
+  modal: (dlg, close) => modal(dlg, close),
+  showError: (text) => showError(text),
+  toast: (text) => toast(text),
+});
 // THE AUTOMATION EDITOR AND THE FULL TASKS & AUTOMATIONS PAGE
 // (docs/automations.md phases 5-6). Every rule is the daemon's; the page
 // only draws its answers. A change re-reads the library panel too.
@@ -111,6 +146,27 @@ const automations = mountAutomations({
   // Where the page's one new-task box files a task (the project on screen).
   projectId: () => currentProjectId(),
   toast: (text) => toast(text),
+});
+// THE LIVE TRANSLATOR (docs/live-translator.md 18.6.7): an in-page view over
+// the conversation column, the Tasks page's precedent. Its frames are routed
+// to it (`isTranslatorFrame`); its speech detector hears the mic graph's
+// frames in `onFrame` and opens a capture through `translatorPreroll`, the
+// wake word's path minus the cue (AC-843). `leave` is the way out on every
+// path: the view shuts and the daemon's current conversation comes back
+// (`backToCurrent`, 18.6.4).
+const translator = mountTranslator({
+  send: (obj) => send(obj),
+  sendTyped: (text) => sendTranslatorTyped(text),
+  leave: () => leaveTranslator(),
+  toast: (text) => toast(text),
+  showError: (text) => showError(text),
+  isPhone: () => DRAWER_Q.matches,
+  beginPreroll: (voicedMs) => translatorPreroll(voicedMs),
+  stopTurn: () => stopTurn(),
+  micAction: () => micAction(),
+  view: () => translatorView(),
+  // The wake word's one-run-at-a-time lane, shared (`onOrtLane`).
+  ortLane: (fn) => onOrtLane(fn),
 });
 // WHICH ONE PANEL THE DESK'S RIGHT COLUMN SHOWS: "", "files" or "library"
 // (docs/automations.md AU-10, AC-466). ONE value for both panels, so "both
@@ -423,6 +479,12 @@ let prerollFrames = [];           // ring snapshot + everything since the fire
 let prerollBytes = 0;
 let lookbackBytes = 0;            // of those, captured BEFORE the fire (AC-800)
 let wakeTimer = null;
+// The pre-roll in flight was opened by the translator's speech detector, not
+// a wake word: its rejection (busy, speaking) leaves the turn on screen alone.
+let trSpeechPending = false;
+// A phrase TYPED in the translator view: shown, not spoken, so its pair is
+// the last frame of its turn (AC-835) and the page re-arms on it.
+let typedTrTurn = null;
 
 let wakeSuppressUntil = 0;
 let watchdog = null, drainTimer = null;
@@ -860,6 +922,8 @@ function paint() {
     // only thing that can express `error` and `closing` at all.
     viz.setState(dress ? (SKIN_ATTR[dress] || dress) : view.attr);
   }
+  // The translator view's pill and live line read the same state.
+  translator.paint();
 }
 
 // One rule, one place. paint() and renderLive() both decide whether the hint
@@ -2386,15 +2450,6 @@ let chats = [];
 // by it.
 let expandedProjects = new Set();
 
-function chatAgo(atMs) {
-  const s = Math.max(0, (Date.now() - atMs) / 1000);
-  if (s < 90) return "now";
-  if (s < 5400) return Math.round(s / 60) + "m ago";
-  if (s < 86400) return Math.round(s / 3600) + "h ago";
-  if (s < 604800) return Math.round(s / 86400) + "d ago";
-  return Math.round(s / 604800) + "w ago";
-}
-
 // WHEN A ROW LAST MOVED, the export's way: the clock time today, "Yesterday",
 // the weekday this week, else the date. The browser's own locale formats it.
 function chatWhen(atMs) {
@@ -2417,19 +2472,8 @@ function paintChatList() {
   paintAskWho();
   const list = $("chatList");
   list.replaceChildren();
-  // THE TREE, OR A SEARCH'S RESULTS (docs/filing-and-pacing.md 8, R-D). A
-  // query is GLOBAL over every project and draws a flat list whose rows name
-  // their project, because there the project IS the information; no query
-  // draws the tree. Painted from HERE on every rebuild -- a delete, a new
-  // conversation, a fresh listing, a shortcuts answer -- so the "nothing
-  // matched" line can never survive a rebuild that made it false (AC-188).
-  $("chatsHead").textContent = chatQuery ? "Results" : "Projects";
-  $("chatsEmpty").hidden = !(chatQuery && !chats.length);
-  $("chatsEmpty").textContent = "nothing matched";
-  if (chatQuery) {
-    for (const c of chats) list.append(buildChatRow(c, false));
-    return;
-  }
+  // THE TREE (docs/filing-and-pacing.md 8, R-D). Searching is the command
+  // palette's (docs/command-palette.md AC-895): the sidebar never filters.
   // GROUPING, NEVER FILTERING (D-D1). Every served row is drawn under exactly
   // one heading: its project's row, or -- for a conversation whose project
   // row the owner REMOVED, which the daemon serves with an empty `projectId`
@@ -2502,6 +2546,16 @@ function projectNode(row, rows) {
     dot.setAttribute("aria-hidden", "true");
     toggle.append(dot);
   }
+  // How many agents run here against the limit (AC-566), the daemon's own
+  // `running` and `limit`, shown while any is running and more than one fits.
+  const counted = row && row.running > 0 && row.limit > 1;
+  if (counted) {
+    const run = document.createElement("span");
+    run.className = "prun";
+    run.textContent = row.running + " of " + row.limit;
+    run.setAttribute("aria-hidden", "true");
+    toggle.append(run);
+  }
   // A scheduled run's chat nobody has opened yet (AC-469), rolled up so a
   // SHUT project still says so. Named in the line's label below.
   const unread = rows.filter((c) => c.unread).length;
@@ -2520,6 +2574,8 @@ function projectNode(row, rows) {
   }
   toggle.setAttribute("aria-label", projectName(row)
     + (status ? ", an agent is " + status : "")
+    + (counted ? ", " + row.running + " of " + row.limit + " agents running"
+               : "")
     + (unread ? ", " + unread + " unread automation run"
                 + (unread === 1 ? "" : "s") : "")
     + ", " + rows.length + " conversation" + (rows.length === 1 ? "" : "s"));
@@ -2531,7 +2587,7 @@ function projectNode(row, rows) {
     kids.className = "pkids";
     kids.setAttribute("role", "group");
     kids.setAttribute("aria-label", projectName(row) + " conversations");
-    for (const c of rows) kids.append(buildChatRow(c, true));
+    for (const c of rows) kids.append(buildChatRow(c));
     kids.append(newChatIn(row));
     kids.append(...terminals.rowsFor(row));
     node.append(kids);
@@ -2560,7 +2616,7 @@ function orphanNode(path, rows) {
   head.append(label);
   const kids = document.createElement("div");
   kids.className = "pkids";
-  for (const c of rows) kids.append(buildChatRow(c, true));
+  for (const c of rows) kids.append(buildChatRow(c));
   node.append(head, kids);
   return node;
 }
@@ -2621,9 +2677,7 @@ function projectMore(row) {
 // for an automation run, or, for a LOUD row (the daemon says running, waiting
 // or error), its state: a spinner and the agent's clock, a "Needs you" chip,
 // an "Error" chip. A loud row also keeps its last tool action under it.
-// Search results keep the project and the age under the title, because
-// across projects those ARE the information.
-function buildChatRow(c, inTree) {
+function buildChatRow(c) {
     const at = Number(c.updatedAt) || 0;
     // A LINE, not a row. `.chatrow` is a <button> and a button may not nest
     // inside one, so the delete control is a SIBLING and `.chatrow` keeps
@@ -2634,7 +2688,6 @@ function buildChatRow(c, inTree) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "chatrow";
-    if (!inTree) row.classList.add("hit");
     // The open conversation is marked with `aria-current` and a tinted fill,
     // never with colour alone. ONE mark, because there is one conversation on
     // screen and it is the one the daemon is holding (AC-240).
@@ -2681,27 +2734,6 @@ function buildChatRow(c, inTree) {
                || c.status === "error";
     const meta = document.createElement("span");
     meta.className = "meta";
-    if (!inTree && c.project) {
-      const p = document.createElement("span");
-      p.className = "proj";
-      // NO ROW MATCHES THIS DIRECTORY ANY MORE -- the owner removed the
-      // project. Struck through rather than dropped (AC-225).
-      if (!c.projectId) {
-        p.classList.add("gone");
-        p.dataset.help = c.project + " -- this project was removed from "
-          + "the pane. The conversation is still here and still opens.";
-      }
-      p.textContent = projectName({ label: c.projectLabel, path: c.project });
-      meta.append(p);
-    }
-    if (!inTree) {
-      const w = document.createElement("span");
-      w.className = "w";
-      w.textContent = chatAgo(at) + " " + c.turns
-                    + " turn" + (c.turns === 1 ? "" : "s");
-      if (!c.project) w.style.marginRight = "auto";
-      meta.append(w);
-    }
     if (loud) {
       const st = document.createElement("span");
       st.className = "rowstatus";
@@ -2724,25 +2756,17 @@ function buildChatRow(c, inTree) {
           c.status === "waiting" ? "Needs you" : "Error"));
       }
       meta.append(st);
-    } else if (inTree && isRun) {
+    } else if (isRun) {
       const clock = CLOCK_ICON();
       clock.classList.add("clock");
       meta.append(clock);
-    } else if (inTree && at) {
+    } else if (at) {
       const w = document.createElement("span");
       w.className = "when";
       w.textContent = chatWhen(at);
       meta.append(w);
     }
     if (meta.childNodes.length) row.append(meta);
-    // WHY this row matched, when it was not the title (AC-187). textContent,
-    // never innerHTML: this is the owner's own words and a coding agent's.
-    if (c.snippet) {
-      const s = document.createElement("span");
-      s.className = "s";
-      s.textContent = c.snippet;
-      row.append(s);
-    }
     // THE LAST TOOL ACTION, gated on `loud` too, on purpose: `c.action` is
     // cleared the instant a turn ends, and a row must not draw an action
     // line for a state it is not also announcing (D2/A).
@@ -2957,47 +2981,16 @@ async function commitChatDelete(chat, drop) {
   }
 }
 
-// --------------------------------------------------------------------------- //
-// SEARCH over past conversations (AC-185..AC-188, docs/chat-search.md)
-//
-// The MATCHING is the daemon's, and there is deliberately no filter here: this
-// page holds titles and the daemon holds the transcripts, so a page-side rule
-// would hide rows the daemon would have shown -- invisibly, because a row that
-// is not drawn looks exactly like a conversation that does not exist.
-//
-// DEBOUNCED rather than fired per keystroke: the route reads and parses every
-// conversation on disk, which is why it is the one listing branch the daemon
-// runs off its event loop (D-25).
-// --------------------------------------------------------------------------- //
-const CHAT_SEARCH_MS = 220;
-let chatQuery = "";
-let chatSearchTimer = 0;
-// The query whose answer is allowed to land. Two searches in flight can come
-// back out of order, and the slow one would then paint over the fast one
-// (D-6's rule: an answer for something we have walked away from changes
-// nothing).
-let chatSearchSeq = 0;
-
-function onChatSearch(value) {
-  chatQuery = (value || "").trim();
-  if (chatSearchTimer) clearTimeout(chatSearchTimer);
-  chatSearchTimer = setTimeout(() => { chatSearchTimer = 0; loadChats(); },
-                               CHAT_SEARCH_MS);
-}
-
-// The query string the daemon is asked for. The tree asks for EVERY
-// conversation and groups them itself -- grouping, never filtering (D-D1):
-// every served row is drawn under exactly one project -- so `?project=` is no
-// longer sent. `?q=` is the one filter, and it is the daemon's (AC-188).
-function chatQueryString() {
-  return chatQuery ? "?q=" + encodeURIComponent(chatQuery) : "";
-}
+// The listing whose answer is allowed to land: two reads in flight can come
+// back out of order, and the slow one would paint over the fast one (D-6's
+// rule). Searching is the palette's own read (docs/command-palette.md).
+let chatListSeq = 0;
 
 async function loadChats() {
-  const mine = ++chatSearchSeq;
+  const mine = ++chatListSeq;
   try {
-    const r = await fetch("/api/chats" + chatQueryString());
-    if (mine !== chatSearchSeq) return;
+    const r = await fetch("/api/chats");
+    if (mine !== chatListSeq) return;
     if (!r.ok) {
       // Endpoint mode holds no conversations at all, which is a different
       // fact from an empty list -- so the heading says which (AC-7b).
@@ -3007,17 +3000,16 @@ async function loadChats() {
       return;
     }
     const doc = await r.json();
-    if (mine !== chatSearchSeq) return;
+    if (mine !== chatListSeq) return;
     chats = Array.isArray(doc.chats) ? doc.chats : [];
     // The header names the conversation on screen by the row's own title
     // once it has one (S3c): after its first turn it stopped being "current
     // conversation", and this fetch is the first place the page hears that.
     const here = chats.find((c) => c.id === liveChatId);
     if (here && here.title) $("chatTitle").textContent = here.title;
-    if (here) paintChatAgent(here);
-    $("chatsNote").textContent = chatQuery
-      ? (chats.length ? String(chats.length) + " found" : "no match")
-      : (chats.length ? "" : "none yet");
+    // A translator chat has no agent (18.6.3), whatever label its row carries.
+    if (here && !translator.isOpen()) paintChatAgent(here);
+    $("chatsNote").textContent = chats.length ? "" : "none yet";
     paintChatList();
   } catch {
     // A list of past conversations is never worth an error banner: the page
@@ -3158,6 +3150,14 @@ async function openChat(id) {
     // the page holds no copy of that rule, the daemon's list decides.
     loadChats();
     logNote("");
+    // A TRANSLATOR chat opens its view (18.6.7), drawn from the same record;
+    // any other chat shuts a view that was open.
+    if (translator.takes(doc)) {
+      paintChatAgent(null);              // a translator chat has no agent
+      translator.open(doc.id || id, liveMessages, doc.origin);
+      return;
+    }
+    translator.close();
     // Focus follows the ACT: opening a chat means the next thing is almost
     // always typing into it, and focus otherwise falls to <body>, invisible
     // and un-tabbable-out-of (docs/e2e-journeys.md S14, item 9e).
@@ -3786,19 +3786,56 @@ function ringPush(buf) {
   }
 }
 
-function beginPreroll() {
+function beginPreroll(voicedMs) {
   // Snapshot the lookback FIRST -- this is the audio from before the fire.
   prerollFrames = ring.slice();
   prerollBytes = prerollFrames.reduce((n, b) => n + b.byteLength, 0);
   // Frozen here: the fire point is where the turn starts (AC-800). The
   // daemon may not hear voicing before it, or the wake phrase arms the
   // silence clock and the wait for capture_start ends the turn.
-  lookbackBytes = prerollBytes;
+  // A SPEECH-started turn (the translator, 18.6.4) starts `voicedMs` before
+  // the fire instead: the speech that made the detector fire is the phrase
+  // itself, so it is inside the turn rather than lookback.
+  lookbackBytes = voicedMs
+    ? Math.max(0, prerollBytes - Math.round(voicedMs) * MIC_BYTES_PER_MS)
+    : prerollBytes;
   pendingWake = true;
   hud("hPreroll", Math.round(prerollBytes / MIC_BYTES_PER_MS) + " ms");
 }
 
+// THE TRANSLATOR'S SPEECH START (AC-843): `onWakeFire` without the cue -- a
+// tone here would zero the first syllables of the phrase it announces. True
+// when a pre-roll is open and the caller may send `translator_speech`.
+// Talking over the voice (offered only when the daemon serves
+// `listen_while_speaking`) drops the local playback first, as a barge-in
+// does; while thinking, the turn stays on screen until the daemon answers,
+// because a `wake_reject` (busy) means it goes on.
+function translatorPreroll(voicedMs) {
+  if (!micLive || pendingWake || state === CAPTURE) return false;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  // The voice keeps playing until the daemon answers: a `speaking` refusal
+  // leaves it and its turn untouched, and `capture_start` stops it.
+  beginPreroll(voicedMs);
+  trSpeechPending = true;
+  hud("hWake", "speech start (translator)");
+  if (wakeTimer) clearTimeout(wakeTimer);
+  wakeTimer = setTimeout(() => {
+    if (!pendingWake) return;
+    showError("no capture_start or wake_reject within "
+              + WAKE_DECISION_TIMEOUT_MS + " ms; discarding the pre-roll");
+    discardPreroll();
+    if (state === WAKE) goListen();
+  }, WAKE_DECISION_TIMEOUT_MS);
+  return true;
+}
+
 function discardPreroll() {
+  // A translator speech start dropped here -- refused, timed out, overflowed,
+  // or cut by a typed message or a terminal path -- got no capture, so the
+  // detector must be able to fire again (review 2026-11-24, finding 1). An
+  // ACCEPTED one is cleared by `flushPreroll` before it reaches this line.
+  if (trSpeechPending) translator.rejected();
+  trSpeechPending = false;
   pendingWake = false;
   prerollFrames = [];
   prerollBytes = 0;
@@ -3813,6 +3850,7 @@ function discardPreroll() {
 function flushPreroll(turn) {
   const frames = prerollFrames, bytes = prerollBytes, lookback = lookbackBytes;
   const ms = Math.round(bytes / MIC_BYTES_PER_MS);
+  trSpeechPending = false;                 // accepted: a capture, not a refusal
   discardPreroll();
   send({ type: "preroll", turn, bytes, ms, lookback });
   for (const f of frames) sendPcm(f);
@@ -4134,6 +4172,9 @@ function onFrame(pcmBuf, rms) {
   if (dictating) pushDictation(pcmBuf);
   routeAudio(pcmBuf);
   if (!dictating) pumpWake(pcmBuf);
+  // The translator view's speech detector hears the same frames, after cue
+  // suppression; it decides itself whether it is listening (AC-843).
+  translator.hear(pcmBuf);
   hud("hRms", rms.toFixed(3));
 }
 
@@ -4431,6 +4472,20 @@ function insertIntoComposer(text) {
   growInput();
 }
 
+// ONE onnxruntime run at a time on the page (docs/live-translator.md 18.6.7:
+// the translator's speech detector shares the wake word's runtime, never a
+// second one). Each detector serializes its own runs; two of them did not
+// serialize against each other, and interleaved runs broke the shared wasm
+// instance: MEASURED 2026-11-24, headless Chrome, a silent fake mic, the
+// translator view open -- "Cannot read properties of null (reading '3')"
+// thrown from ort.wasm.min.js under vad.js within 30 s, every run.
+let ortLane = Promise.resolve();
+function onOrtLane(fn) {
+  const run = ortLane.then(fn);
+  ortLane = run.catch(() => {});
+  return run;
+}
+
 // The detector wants Float32 at 16 kHz. Copy the samples out synchronously so
 // the caller's buffer is never shared with the inference chain.
 function pumpWake(buf) {
@@ -4438,7 +4493,10 @@ function pumpWake(buf) {
   const i16 = new Int16Array(buf);
   const f = new Float32Array(i16.length);
   for (let k = 0; k < i16.length; k++) f[k] = i16[k] / 32768;
-  wake.feed(f).then((r) => {
+  const w = wake;
+  // A feed queued behind a release or a reload is dropped, never run on a
+  // closed detector.
+  onOrtLane(() => (w === wake ? w.feed(f) : null)).then((r) => {
     if (!r) return;
     if (r.score != null) {
       hud("hScore", r.score.toFixed(3));
@@ -4787,6 +4845,11 @@ function onMessage(m) {
   if (m.type === "final" && m.reason === "typed" && typedPending > 0) {
     typedPending -= 1;
     currentTurn = m.turn;
+    // EVERY typed turn: in a translator chat its pair is its last frame,
+    // whether the view is open or the chat was opened as an ordinary one
+    // (served `on` false; review finding 2). Any other turn sends no
+    // `translation`, so the mark is never read for it.
+    typedTrTurn = m.turn;
     hud("hTurn", String(m.turn));
     // R7: a typed message CANCELS a capture in flight, on the daemon through
     // `_barge_in`. This is the page's half of the same teardown -- the buffer
@@ -4834,6 +4897,11 @@ function onMessage(m) {
   // uncounted, the next spoken turn's final would be adopted as this one's.
   if (m.type === "error" && m.turn == null && typedPending > 0) typedPending -= 1;
 
+  // THE LIVE TRANSLATOR'S FRAMES (docs/live-translator.md 18.6.4, 18.6.7):
+  // the view's to draw, ahead of the chat routing below, which knows none of
+  // them. The turn they belong to keeps its ordinary frames there.
+  if (isTranslatorFrame(m)) { onTranslatorFrame(m); return; }
+
   // A correction about a turn's PAST text, on screen or not, current or
   // already closed -- so it bypasses the routing and staleness below, which
   // would drop it or park a ghost turn for it (applyUnspoken).
@@ -4842,6 +4910,14 @@ function onMessage(m) {
   // Something a turn SHOWED (docs/rich-chat.md section 11): broadcast with
   // a chat and no turn, so it is routed by chat alone (applyArtifactFrame).
   if (m.type === "artifact") { applyArtifactFrame(m); return; }
+
+  // A chat was given a title (docs/chat-titles.md TT-6): a hint to re-read
+  // the list, which also repaints the header when that chat is on screen.
+  if (m.type === "chat_titled") {
+    if (m.chat === liveChatId) $("chatTitle").textContent = m.title;
+    loadChats();
+    return;
+  }
 
   // ROUTED BY CONVERSATION (e2e audit S10d): a turn frame for a chat that is
   // not on screen updates that chat's bookkeeping and touches nothing drawn
@@ -4880,6 +4956,9 @@ function onMessage(m) {
       applyTurnMode(m.turn_mode, m.capture_ceiling_ms);
       // Before `settings.refresh()` below, whose answer is what arms the page.
       applyWakeConfig(m.wake);
+      // The translator's served block (18.6.2): the entry, and a view still
+      // open across a reconnect, follow it.
+      translator.onFrame({ type: "translator", ...(m.translator || { on: false }) });
       $("deviceLine").textContent =
         DEVICE_NAME + " - " + (m.device_id || DEVICE_ID).slice(0, 8);
       hud("hStt", m.stt ? `${m.stt.arch || "?"} / ${m.stt.backend || "?"}` : "-");
@@ -4903,7 +4982,14 @@ function onMessage(m) {
       // whether this conversation is in flight, then watches it with the
       // daemon's own clock. Both fetch, so both land after `goListen()` below
       // has cleared the old state -- the last writers, not a race with it.
-      loadSession(m.session);
+      // A translator view still open re-declares ITS chat instead: a
+      // translator chat is never the daemon's current one (18.6.3).
+      if (translator.isOpen()) {
+        setLiveChat(translator.chat());
+        translator.refresh();
+      } else {
+        loadSession(m.session);
+      }
       clearErrors();
       // The link skin clears itself, with no user action, at the one message
       // that proves the daemon is actually talking to us (AC-91). Deliberately
@@ -4932,6 +5018,12 @@ function onMessage(m) {
       // wake word has already fired by now and a fetch would race the owner's
       // first sentence -- the whole problem is gone rather than solved faster.
       // The DAEMON mints the id; the page adopts it and never invents one.
+      // A translator talk-over (18.6.6) was accepted: the voice it spoke
+      // over stops now, never before the daemon said yes.
+      if (trSpeechPending && state === SPEAK) {
+        stopPlayback();
+        speakingTurn = null;
+      }
       currentTurn = m.turn;
       hud("hTurn", String(m.turn));
       if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
@@ -4963,6 +5055,14 @@ function onMessage(m) {
 
     case "wake_reject":
       hud("hWake", "rejected: " + (m.reason || "?"));
+      // A translator speech start turned down (busy, speaking: 18.6.6) is
+      // NOT a terminal path: the phrase being translated or spoken goes on,
+      // so only the pre-roll goes.
+      if (pendingWake && trSpeechPending) {
+        if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+        discardPreroll();                  // re-arms the detector itself
+        break;
+      }
       logNote("wake rejected (" + (m.reason || "?") + ")");
       goListen();
       break;
@@ -4973,6 +5073,7 @@ function onMessage(m) {
       // fresh one at the next pause (AC-6c).
       hideClosing();
       renderLive(m.committed || "", m.tentative || "");
+      translator.onFrame(m);           // the view's live line (AC-836)
       break;
 
     case "closing":
@@ -5011,7 +5112,11 @@ function onMessage(m) {
         // something that was not submitted is a lie the user acts on.
         // A phone's message was not said in this room: no cue for it.
         const phone = PHONE_VIA[m.reason];
-        if (!phone) playCue("submitted");
+        // Nor in the translator view: the cue's muted window would cut the
+        // first words of a phrase that joins this one (AC-844).
+        if (!phone && !(translator.isOpen() && m.chat === translator.chat())) {
+          playCue("submitted");
+        }
         logUser(text);
         if (phone) markVia(openItem, phone);
         drawHeldArtifacts();
@@ -5050,6 +5155,7 @@ function onMessage(m) {
       // than to a turn, so there is no staleness check: `loadSession`
       // re-reads the record the daemon now holds and re-declares `showing`,
       // which the daemon has already set to the same id.
+      translator.close();
       loadSession({ session: m.chat, turns: 0 });
       break;
 
@@ -5167,6 +5273,8 @@ function onMessage(m) {
       // path re-arms in its finally block). Follow it back to wake-listening;
       // a protocol-level error with no turn changes no state.
       if (m.turn != null && m.turn === currentTurn) goListen();
+      // A refused translator redo names no turn (18.6.6).
+      if (m.turn == null) translator.daemonError();
       break;
 
     case "ping":
@@ -5520,8 +5628,8 @@ function dropWake() {
   const old = wake;
   wake = null;
   wakeKey = "";
-  old.close().catch((e) => showError("wake detector release failed: "
-                                     + (e.message || e)));
+  onOrtLane(() => old.close()).catch((e) => showError(
+    "wake detector release failed: " + (e.message || e)));
 }
 
 // Builds the detector for the words that are on NOW. The old one is released
@@ -5535,11 +5643,11 @@ async function loadWake() {
   for (;;) {
     const key = wordsKey(wakeCfg.words);
     hud("hWake", "loading wake models");
-    const det = await window.WakeWord.loadWakeWordDetector(
+    const det = await onOrtLane(() => window.WakeWord.loadWakeWordDetector(
       window.WakeWord.WAKE_WORD_MODEL_URLS, wakeCfg.words,
       { threshold: wakeCfg.threshold, refractoryMs: WAKE_REFRACTORY_MS,
-        chunkSamples: WAKE_CHUNK });
-    if (gen !== wakeGen) { await det.close(); return false; }
+        chunkSamples: WAKE_CHUNK }));
+    if (gen !== wakeGen) { await onOrtLane(() => det.close()); return false; }
     if (key === wordsKey(wakeCfg.words)) {
       det.setThreshold(wakeCfg.threshold);
       wake = det;
@@ -5547,7 +5655,7 @@ async function loadWake() {
       hud("hWake", "armed");
       return true;
     }
-    await det.close();
+    await onOrtLane(() => det.close());
   }
 }
 
@@ -5886,30 +5994,9 @@ for (const type of ["dragover", "drop"]) {
   window.addEventListener(type, (e) => { if (dragHasFiles(e)) e.preventDefault(); });
 }
 
-// AC-188. Searching past conversations. `input` and not `change`, so the list
-// answers while the owner types; Escape clears the box and puts the full list
-// back, and it does NOT propagate, because the global Escape has four cases
-// and the last of them stops a reply (AC-112) -- a search box that silently
-// disabled that would be the drift that rule exists to prevent.
-// THE SEARCH ROW BECOMES THE FIELD (lantern-ui section 4): pressing "Search"
-// swaps the row for `#chatSearch`, focused; the field goes back to a row when
-// it loses focus EMPTY. A query typed in it stays on screen with its results.
-function setSearchOpen(open) {
-  $("searchBox").hidden = !open;
-  $("searchRow").hidden = open;
-  if (open) $("chatSearch").focus();
-}
-$("searchRow").onclick = () => setSearchOpen(true);
-$("chatSearch").addEventListener("blur", () => {
-  if (!$("chatSearch").value) setSearchOpen(false);
-});
-$("chatSearch").addEventListener("input", (e) => onChatSearch(e.target.value));
-$("chatSearch").addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || !$("chatSearch").value) return;
-  e.stopPropagation();
-  $("chatSearch").value = "";
-  onChatSearch("");
-});
+// THE SEARCH ROW OPENS THE COMMAND PALETTE (docs/command-palette.md
+// AC-895): one search door on every device, the palette's Ctrl+K.
+$("searchRow").onclick = () => palette.open($("searchRow"));
 
 // THE VOICE POPOVER'S SWITCHES (AC-686), each through the path that already
 // wrote its setting. Answered by the daemon's own broadcast rather than
@@ -6561,6 +6648,19 @@ window.addEventListener("keydown", (e) => {
   // the box, so the thing that key is trusted for is untouched. What lost is
   // only the claim that the two can never be told apart; the owner's own
   // phrasing is the rule that tells them apart.
+  // Ctrl+K (Cmd+K on a Mac) opens and closes the command palette
+  // (docs/command-palette.md AC-880, AC-881), from the composer too; the
+  // browser's own Ctrl+K (address-bar search) is refused, ALWAYS -- also
+  // when the palette does not open. Never over settings or another modal:
+  // the palette is opened from the page, not stacked.
+  if ((e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey)
+      && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    if (!palette.isOpen()
+        && (panelOpen() || document.querySelector("dialog[open]"))) return;
+    palette.toggle();
+    return;
+  }
   // Ctrl+B hides and shows the conversation list (AC-230), which is what every
   // familiar assistant binds it to. `toggleList` is the SAME function the
   // header's own toggle presses (docs/sidebar-collapse.md phase 1), so the
@@ -6587,8 +6687,13 @@ window.addEventListener("keydown", (e) => {
     // The library's dialogs take no case here: each closes in its own
     // capture-phase listener (`modal`) and takes the key whole (CU-15). The
     // Tasks and automations page keeps its first place (it sits over the
-    // conversation column; its J / K / X / R are its own listener's).
-    if (automations.isOpen()) automations.closePage();
+    // conversation column; its J / K / X / R are its own listener's), and the
+    // translator view shares it (18.6.7): one press closes whichever is on
+    // top, the Tasks page first.
+    // Settings open over the view shut first (review finding 5); the
+    // modal dialogs never reach here, and the drawer and the phone sheets
+    // sit under a phone's view.
+    if (automations.isOpen() || (translator.isOpen() && !panelOpen())) closeColumnPage();
     else if (panelOpen()) openPanel(false);
     else if (drawerOpen()) closeDrawer();
     // The PHONE sheets only: they cover the page like the drawer does. The
@@ -6693,7 +6798,30 @@ $("errStripDetails").onclick = () => {
   $("errors").scrollIntoView({ block: "nearest" });
 };
 
-// KEYBOARD SHORTCUTS (AC-708). The six keys this page binds are in the
+// THE PALETTE'S ACTIONS (docs/command-palette.md AC-890): each runs what its
+// own button or key runs, so the two can never decide differently (D-18).
+function paletteActions() {
+  return [
+    { label: "New chat", words: "start conversation fresh",
+      run: () => $("newChat").click() },
+    { label: "Show or hide the sidebar", words: "chats list projects",
+      run: () => toggleList() },
+    { label: "Show or hide the files", words: "explorer folder",
+      run: () => files.toggle(true) },
+    { label: "Library", words: "recipes prompts automations tasks",
+      run: () => $("libraryBtn").click() },
+    { label: "Tasks and automations", words: "schedule todo",
+      run: () => automations.openPage("tasks") },
+    { label: "Keyboard shortcuts", words: "keys hotkeys",
+      run: () => $("keysBtn").click() },
+    { label: "Diagnostics", words: "errors trace log",
+      run: () => openDiag($("acctBtn")) },
+    { label: "Restart Butler", words: "reload daemon",
+      run: () => $("restartBtn").click() },
+  ];
+}
+
+// KEYBOARD SHORTCUTS (AC-708). The seven keys this page binds are in the
 // markup; every project chord is the DAEMON's answer, read at open -- the page
 // holds no chord table.
 function chordKeys(chord) {
@@ -7437,6 +7565,7 @@ async function restartDaemon(btn) {
 async function newConversation(btn, label, projectId, agent) {
   if (btn.disabled) return false;
   automations.closePage(false);            // the new chat takes the column (CU-16)
+  translator.close();
   terminals.hide();
   const prev = label.textContent;
   btn.disabled = true;
@@ -7522,74 +7651,56 @@ function insertComposerText(text) {
 }
 
 // --------------------------------------------------------------------------
-// THE CONFIRM-TO-STOP GATE (docs/filing-and-pacing.md 1.7, phase 5).
+// THE PROJECT-FULL NOTICE (docs/parallel-same-project.md AC-565, AC-567).
 //
-// The owner's ruling, verbatim: "Starting a new chat on a project where
-// there's already an active agent, should show a message to the user to
-// confirm... if i decline, the whole gesture is cancelled. no new chat
-// created." So declining is the safe default and skips EVERYTHING below
-// it, including `/api/session/new` -- which is why this sits in FRONT of
-// `newConversation`/`newChatFrom` rather than inside either: a function
-// that already rotated the daemon's held conversation could not un-rotate
-// it if the owner then said no.
+// Several agents may work in one project at once, up to
+// `project_agent_limit`. A new chat there starts with no question while the
+// daemon says the project has room; when it says `full`, this notice says
+// so and the new chat is NOT created. Nothing is ever stopped to make room
+// (the old "stop the running agent?" confirm and its route are gone).
 //
-// A UI-LOCAL confirmation and NOT #askCard's daemon-tracked question
-// mechanism (the spec's own words for this): the daemon never learns this
-// dialog exists until "yes" POSTs `/api/project/{id}/stop`, the ONE route
-// that may ever call `hub.stop_conversation` from a collision
-// (`daemon/butlerd.py`'s own docstring on it). An ordinary turn colliding
-// with a busy project still refuses with `CapReached`, exactly as before
-// this existed -- nothing here touches that path.
-//
-// THE ONE OVERLAY SHAPE (AC-706, Step 6c): a `dialog.sheet.confirm` like
-// Restart, so the sheets' own listeners close it on Escape (taken WHOLE: a
-// modal never also stops Butler, CU-15) and on its backdrop, and focus goes
-// back to the control that asked. Every way it closes without "Stop" is a
-// "no", resolved by the dialog's `close` event.
-let stopConfirmResolve = null;
+// The confirms' one overlay shape (AC-706): a `dialog.sheet.confirm`, so the
+// sheets' own listeners close it on Escape (taken WHOLE: a modal never also
+// stops Butler, CU-15) and on its backdrop, and focus goes back to the
+// control that asked.
+let fullNoticeResolve = null;
 
-function closeStopConfirm(result) {
-  const resolve = stopConfirmResolve;
-  stopConfirmResolve = null;
-  if ($("stopConfirm").open) $("stopConfirm").close();
-  if (resolve) resolve(result);
+function closeFullNotice() {
+  const resolve = fullNoticeResolve;
+  fullNoticeResolve = null;
+  if ($("fullNotice").open) $("fullNotice").close();
+  if (resolve) resolve();
 }
 
-// The agent that would be stopped, from the listing the sidebar draws (its
-// `harness` and title) -- said only when the listing has it, never guessed,
-// and with no clock: the listing's elapsed time is as old as the listing.
-function busyAgentLine(row) {
-  const c = chats.find((x) => x.projectId === row.id
-                        && (x.status === "running" || x.status === "waiting"));
-  if (!c) return "";
-  return (c.harness || "The agent") + " in " + projectName(row)
-    + (c.title ? ": " + c.title : "");
+// The agents now running there, from the listing the sidebar draws (each
+// one's `harness` and title) -- said only when the listing has them.
+function runningAgentLines(row) {
+  return chats
+    .filter((x) => x.projectId === row.id
+            && (x.status === "running" || x.status === "waiting"))
+    .map((c) => (c.harness || "An agent") + (c.title ? ": " + c.title : ""))
+    .join("\n");
 }
 
-// Resolves true or false, never rejects. Cancel, the backdrop and Escape
-// all resolve false -- the SAFE choice is the one reachable with no
-// deliberate aim, which is also why focus lands on Cancel rather than on
-// the destructive button when this opens. The drawer is left as it was: a
-// modal dialog sits in the top layer over it.
-function askStopConfirm(row) {
+// Resolves once the owner has read it, never rejects.
+function showFullNotice(row) {
   return new Promise((resolve) => {
-    stopConfirmResolve = resolve;
-    $("stopConfirmBody").textContent = projectName(row) + " already has an "
-      + "agent running. A new chat there stops it first; what it already "
-      + "wrote stays.";
-    const line = busyAgentLine(row);
-    $("stopConfirmAgent").textContent = line;
-    $("stopConfirmAgent").hidden = !line;
+    fullNoticeResolve = resolve;
+    $("fullNoticeBody").textContent = projectName(row) + " already has "
+      + row.running + " of " + row.limit + " agents running. Stop one of "
+      + "its chats or wait for one to finish, then start a new chat.";
+    const lines = runningAgentLines(row);
+    $("fullNoticeAgents").textContent = lines;
+    $("fullNoticeAgents").hidden = !lines;
     sheetOpener = document.activeElement;
     closeShellPops();
-    $("stopConfirm").showModal();
-    $("stopConfirmCancel").focus();
+    $("fullNotice").showModal();
+    $("fullNoticeOk").focus();
   });
 }
 
-$("stopConfirmCancel").onclick = () => closeStopConfirm(false);
-$("stopConfirmGo").onclick = () => closeStopConfirm(true);
-$("stopConfirm").addEventListener("close", () => closeStopConfirm(false));
+$("fullNoticeOk").onclick = () => closeFullNotice();
+$("fullNotice").addEventListener("close", () => closeFullNotice());
 
 // Which project the STRIP's New chat and the settings surface's "new
 // conversation" are born in: the project of the conversation on screen, else
@@ -7599,23 +7710,151 @@ function currentProjectId() {
   return chatProjectId || (shortcuts && shortcuts.root_id) || null;
 }
 
+// --------------------------------------------------------------------------- //
+// THE LIVE TRANSLATOR (docs/live-translator.md 18.6.3, 18.6.4, 18.6.7)
+// --------------------------------------------------------------------------- //
+// The sidebar's Translator entry (AC-826): THE ONE BIRTH with a `kind`, in
+// the project on screen. The daemon's current conversation does not move
+// (focus=False, 18.6.3), so the page declares the new chat itself, then opens
+// the view. A refusal (the translator off, a static problem: 409) is said in
+// the daemon's words and opens nothing.
+async function startTranslator() {
+  const btn = $("translatorBtn");
+  if (btn.disabled) return;
+  closeShellPops();
+  closeDrawer();
+  automations.closePage(false);
+  terminals.hide();
+  btn.disabled = true;
+  try {
+    const project = currentProjectId();
+    const r = await fetch("/api/session/new", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...(project ? { project } : {}), kind: "translator" }),
+    });
+    const doc = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      showError(doc.error || ("could not start the translator (HTTP " + r.status + ")"));
+      return;
+    }
+    setLiveChat(doc.id);
+    // The header over the view names the view, and no agent: a translator
+    // chat has none (18.6.3).
+    $("chatTitle").textContent = "Translator";
+    paintChatAgent(null);
+    translator.open(doc.id, [], { kind: "translator" });
+    loadChats();
+  } catch (e) {
+    showError("could not start the translator (" + (e.message || e) + ")");
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("translatorBtn").onclick = startTranslator;
+
+// Every way out of the view: the close button, Escape, `translator_ended`
+// (closed or spoken, on every page showing it), the translator switched off.
+// A turn still on screen there is over (the daemon stopped it), so the page
+// re-arms like a stop does (D-1); then the daemon's own current conversation
+// comes back, which a translator birth never moved (18.6.4).
+function leaveTranslator() {
+  if (!translator.isOpen()) return;
+  translator.close();
+  // A speech start still waiting for the daemon goes with the view.
+  if (pendingWake && trSpeechPending) {
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+    discardPreroll();
+  }
+  if (state === THINKING || state === SPEAK || state === CAPTURE) {
+    stopPlayback();
+    goListen();
+  }
+  backToCurrent();
+  $("input").focus();
+}
+
+async function backToCurrent() {
+  try {
+    const r = await fetch("/api/session/current");
+    if (!r.ok) { setLiveChat(null); return; }      // endpoint mode: none held
+    const doc = await r.json();
+    const turns = (doc.messages || []).filter((x) => x.role === "user").length;
+    await loadSession({ session: doc.id, turns });
+  } catch (e) {
+    showError("could not return to the conversation (" + (e.message || e) + ")");
+  }
+}
+
+// Escape's first place (AC-112), shared by the two pages over the column.
+function closeColumnPage() {
+  if (automations.isOpen()) automations.closePage();
+  else translator.exit();
+}
+
+// The frames 18.6.7 routes to the view.
+function isTranslatorFrame(m) {
+  return m.type === "translation" || m.type === "translator_caption"
+    || m.type === "translator_failed" || m.type === "translate_request"
+    || m.type === "translator_state" || m.type === "translator_ended"
+    || m.type === "translator";
+}
+
+function onTranslatorFrame(m) {
+  // A REDO this page asked for names its turn here, in its first frame; the
+  // page never mints one (D-6, AC-832). Whatever was on screen is over.
+  if (translator.adoptsTurn(m)) {
+    discardPreroll();
+    stopPlayback();
+    currentTurn = m.turn;
+    speakingTurn = null;
+    hud("hTurn", String(m.turn));
+    setState(THINKING);
+  }
+  translator.onFrame(m);
+  // A typed phrase is shown, not spoken (AC-835): its pair is the last frame
+  // its turn sends, so it is where the page re-arms (D-1).
+  if (m.type === "translation" && m.turn != null && m.turn === typedTrTurn
+      && m.turn === currentTurn) {
+    typedTrTurn = null;
+    goListen();
+  }
+}
+
+// Typing in the view: an ordinary typed turn, adopted from its `final` like
+// the composer's (AC-163); false when nothing could be sent.
+function sendTranslatorTyped(text) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  typedPending += 1;
+  if (!send({ type: "typed", text })) { typedPending -= 1; return false; }
+  return true;
+}
+
+// What the view's pill and detector read of the page's state.
+function translatorView() {
+  const word = linkSkin ? "nolink" : !micLive ? "off"
+    : state === CAPTURE ? "hearing" : state === THINKING ? "translating"
+    : state === SPEAK ? "speaking" : "listening";
+  // `covered`: the Tasks page is over the view; nothing starts under it.
+  return { word, pending: pendingWake, dictating, covered: automations.isOpen() };
+}
+
 function projectRow(id) {
   return ((shortcuts && shortcuts.rows) || []).find((r) => r.id === id)
     || null;
 }
 
-// Resolves true when it is fine to proceed -- no collision, or the owner
-// confirmed and the stop route answered -- and false when the owner
-// declined, or the confirm's own network call failed. NEVER creates a chat:
+// Resolves true when the project has room (AC-565) and false when it is
+// full (the notice is shown) or the daemon could not answer. NEVER creates a chat:
 // that stays `newConversation`'s job, run by the caller only when this
 // resolves true. Asks about the EXACT project the chat would be born in.
 async function gateNewChat(id) {
   if (!id) return true;
   // THE DAEMON'S ANSWER AT CLICK TIME, never the page's cached rows (e2e
   // audit S10a): those were refreshed only at the end of a turn, so the
-  // confirm was skipped right after a turn started and asked about an agent
-  // that had already finished. `busy` is `_annotate_busy`, computed per
-  // answer from the same state the stop route acts on (D-18). A daemon that
+  // question was skipped right after a turn started and asked about an agent
+  // that had already finished. `full` is `_annotate_busy`, computed per
+  // answer from the same state the turn's own limit check reads (D-18). A daemon that
   // cannot answer is a gesture that does not happen -- it is not a "no".
   let fresh;
   try {
@@ -7627,18 +7866,9 @@ async function gateNewChat(id) {
   }
   paintShortcuts(fresh);
   const row = (fresh.rows || []).find((r) => r.id === id) || null;
-  if (!row || !row.busy) return true;
-  const proceed = await askStopConfirm(row);
-  if (!proceed) return false;
-  try {
-    const r = await fetch(
-      "/api/project/" + encodeURIComponent(id) + "/stop", { method: "POST" });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-  } catch (e) {
-    showError("could not stop the running agent (" + (e.message || e) + ")");
-    return false;
-  }
-  return true;
+  if (!row || !row.full) return true;
+  await showFullNotice(row);
+  return false;
 }
 
 // `idFor` is read at CLICK time, so the strip's button asks about the
@@ -7817,6 +8047,31 @@ function chordSlot(name, chord, onChord) {
   return btn;
 }
 
+// OPEN A TERMINAL on a project row: the row's agent button and the palette
+// (docs/command-palette.md CP-8) call this one function. The agent comes from
+// the daemon's closed table and the path from the row; throws the daemon's
+// sentence. A 400 for a directory that is not there is the COMMON failure: a
+// row's path is something the owner typed and may since have renamed. A
+// click that did nothing and said nothing is indistinguishable from a dead
+// button (AC-148, AC-7b).
+async function openTerminal(row, agent) {
+  const r = await fetch("/api/terminal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cwd: row.path, agent }),
+  });
+  const doc = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(doc.error || ("HTTP " + r.status));
+}
+
+// OPEN A PROJECT'S FOLDER on the daemon's screen (docs/open-folder.md OF-2):
+// the project menu's button and the palette. Answers the app's word.
+async function openFolder(row) {
+  const answer = await shortcutsFetch("POST", {},
+                                      "/api/project/" + row.id + "/open");
+  return answer.app;
+}
+
 // A row's agent button: it OPENS a terminal, and that is the only thing it does
 // (AC-146, AC-149). The chord slot beneath it is a different control, and the
 // disclosure that reveals it never changes what this button means -- so the
@@ -7841,17 +8096,7 @@ function agentButton(row, agent) {
     word.textContent = "opening...";
     shortNote("");
     try {
-      const r = await fetch("/api/terminal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: row.path, agent }),
-      });
-      const doc = await r.json().catch(() => ({}));
-      // A 400 for a directory that is not there is the COMMON failure here: a
-      // row's path is something the owner typed and may since have renamed. A
-      // click that did nothing and said nothing is indistinguishable from a
-      // dead button (AC-148, AC-7b).
-      if (!r.ok) throw new Error(doc.error || ("HTTP " + r.status));
+      await openTerminal(row, agent);
     } catch (e) {
       shortNote(e.message || String(e));
     } finally {
@@ -7967,6 +8212,43 @@ function projectControls(row) {
                     "Edit " + (row.label || row.path) + " and its directory");
   edit.onclick = () => { editing = row.id; paintShortcuts(shortcuts); };
   tools.append(edit);
+  // "Open in Explorer/Finder" (docs/open-folder.md OF-1, OF-5, AC-874). The
+  // DAEMON opens it, so the window appears on ITS screen, which on a phone is
+  // not this one: the note says where. The word is the daemon's
+  // (`shortcuts.folder_app`); this file names no operating system.
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "edit";
+  open.append(icon(16, 1.6, [["path", {
+    d: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }]]),
+              menuWord("Open in " + shortcuts.folder_app));
+  open.setAttribute("aria-label", "Open " + (row.label || row.path) +
+                    " in " + shortcuts.folder_app);
+  // Disabled for the agent buttons' cooldown so a double click is one
+  // window, not two (AC-147's reason).
+  open.onclick = async () => {
+    open.disabled = true;
+    try {
+      shortNote("Opened in " + (await openFolder(row)) + " on Butler's computer");
+    } catch (e) { shortNote(e.message || String(e)); }
+    finally { setTimeout(() => { open.disabled = false; }, LAUNCH_COOLDOWN_MS); }
+  };
+  tools.append(open);
+  // "Copy path" (OF-6): page-only. A browser refusal is shown, not swallowed;
+  // `navigator.clipboard` is undefined on plain http:// over a tailnet.
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "edit";
+  copy.append(COPY_ICON(), menuWord("Copy path"));
+  copy.setAttribute("aria-label", "Copy the path of " + (row.label || row.path));
+  copy.onclick = async () => {
+    try {
+      if (!navigator.clipboard) throw new Error("No clipboard here");
+      await navigator.clipboard.writeText(row.path);
+      shortNote("Path copied");
+    } catch (e) { shortNote(e.message || String(e)); }
+  };
+  tools.append(copy);
   // Never offered on the ROOT row: the daemon refuses the DELETE anyway
   // (`ShortcutStore.remove`, R10), but offering a control that always fails
   // is its own defect -- the owner clicked it and was told no

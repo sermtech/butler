@@ -1,0 +1,1355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Live translator - spike</title>
+<style>
+
+  :root {
+    --bg: #12110f; --panel: #1c1a17; --panel2: #23201c; --line: #2e2a25; --text: #ece6dc;
+    --dim: #9a9186; --faint: #6d665d; --accent: #e0a85a; --ok: #7fbf8a; --bad: #e07a6a;
+    --en: #7aa8e0; --pt: #7fbf8a; --warn: #e0c25a; --grace: #b79be0; --orange: #e08a4a;
+    --ts: 1;
+    --serif: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 var(--sans);
+         display: flex; flex-direction: column; overflow: hidden;
+         background-image: radial-gradient(900px 380px at 50% -120px, #2a2116 0%, transparent 70%); }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  .wrap { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); position: relative; }
+  .conv { min-height: 0; display: flex; flex-direction: column; width: 100%; max-width: 720px; margin: 0 auto; }
+
+  /* ---------- header ---------- */
+  header.top { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px 8px; }
+  header.top h1 { font: 600 17px/1 var(--serif); letter-spacing: .3px; margin: 0; }
+  header.top h1 small { font: 12px var(--sans); color: var(--dim); margin-left: 6px; letter-spacing: 0; }
+  header.top .sp { flex: 1; }
+  .ibtn { padding: 7px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; }
+  .ibtn:hover { border-color: var(--accent); }
+  .dotmini { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
+
+  /* ---------- conversation ---------- */
+  #log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 14px; display: flex; flex-direction: column; gap: 10px; scroll-behavior: smooth; }
+  .divider { text-align: center; font-size: 11px; letter-spacing: .8px; text-transform: uppercase; color: var(--faint); margin: 4px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--en); border-radius: 12px; padding: 11px 13px 9px; }
+  .card.pt { border-left-color: var(--pt); }
+  .card.err { border-color: #5a2f28; border-left-color: var(--bad); background: #1f1614; }
+  .card .hd { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--dim); }
+  .dir b { font-weight: 700; letter-spacing: .8px; } .dir b.en { color: var(--en); } .dir b.pt { color: var(--pt); }
+  .tag { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); }
+  .tag.join { color: var(--grace); border-color: #4a3d63; }
+  .tag.cut { color: var(--orange); border-color: #62422a; }
+  .tag.brain { color: var(--accent); border-color: #644c28; }
+  .tag.bad { color: var(--bad); border-color: #62332c; }
+  .hd .sp { flex: 1; }
+  .mini { padding: 3px 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel2); font-size: 12px; color: var(--text); }
+  .heard { color: var(--dim); margin-top: 6px; font-size: calc(14px * var(--ts)); }
+  .said { font: calc(21px * var(--ts))/1.3 var(--serif); margin-top: 4px; }
+  .part { background: #26211b; border-radius: 5px; padding: 0 4px; }
+  .joiner { display: inline-block; font: 10px var(--mono); color: var(--grace); margin: 0 5px; padding: 1px 5px; border: 1px dashed #4a3d63; border-radius: 99px; vertical-align: 1px; }
+  mark { background: transparent; color: var(--bad); text-decoration: underline wavy; text-underline-offset: 3px; }
+  .cutline { margin-top: 8px; font-size: 12.5px; color: var(--dim); padding: 6px 9px; border-radius: 8px; background: #1a1613; border: 1px dashed #62422a; }
+  .cutline s { color: var(--faint); } .cutline .x { color: var(--orange); font-family: var(--mono); }
+  .better { margin-top: 8px; padding: 7px 10px; border-left: 3px solid var(--accent); background: #221e19; border-radius: 0 8px 8px 0; }
+  .better .lbl { font-size: 11px; color: var(--accent); }
+  .better .t { font: calc(19px * var(--ts))/1.3 var(--serif); margin-top: 2px; }
+  .better .mini { margin-top: 6px; }
+  .errmsg { margin-top: 7px; color: #f0b3a8; font-size: 14px; }
+  .acts { display: flex; gap: 6px; margin-top: 8px; }
+  details.why { margin-top: 7px; }
+  details.why summary { list-style: none; cursor: pointer; font: 11.5px/1.3 var(--mono); color: var(--faint); display: flex; align-items: center; gap: 6px; }
+  details.why summary::-webkit-details-marker { display: none; }
+  details.why summary::before { content: ""; width: 0; height: 0; border-left: 5px solid var(--faint); border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s; }
+  details.why[open] summary::before { transform: rotate(90deg); }
+  details.why summary:hover { color: var(--dim); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+  .chip { font: 11px/1 var(--mono); padding: 5px 7px; border-radius: 6px; background: #0f0e0c; border: 1px solid var(--line); color: var(--dim); }
+  .chip.key { color: var(--text); border-color: #6b5430; } .chip.good { color: var(--ok); border-color: #3b5a41; }
+  .chip.slow { color: var(--bad); border-color: #62332c; } .chip.join { color: var(--grace); border-color: #4a3d63; }
+  .no-timing details.why { display: none; }
+  .no-orig .heard { display: none; }
+
+  /* ---------- dock: live state + controls ---------- */
+  #dock { flex: none; padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
+          background: linear-gradient(#171512, #12110f); }
+  #live { --c: var(--ok); border: 1px solid color-mix(in srgb, var(--c) 45%, var(--line)); border-radius: 14px; padding: 10px 12px 11px;
+          background: color-mix(in srgb, var(--c) 7%, var(--panel)); transition: border-color .2s, background .2s; }
+  #live.hold { border-style: dashed; }
+  .lh { display: flex; align-items: center; gap: 9px; }
+  .led { width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 0 var(--c); animation: pulse 1.6s infinite; flex: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 55%, transparent); } 70% { box-shadow: 0 0 0 8px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .ll { font-weight: 650; font-size: 15.5px; color: var(--c); }
+  .lt { margin-left: auto; font: 11px var(--mono); color: var(--dim); }
+  .partial { margin-top: 6px; font: 17px/1.3 var(--serif); color: var(--text); min-height: 0; }
+  .partial:empty { display: none; }
+  .partial .caret { display: inline-block; width: 2px; height: 1em; background: var(--c); vertical-align: -2px; animation: blink 1s steps(2) infinite; }
+  .partial.ghost { color: var(--dim); font-style: italic; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .reason { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: var(--dim); }
+  .rchip { font: 12px/1 var(--mono); padding: 5px 8px; border-radius: 6px; color: var(--c); border: 1px solid color-mix(in srgb, var(--c) 55%, transparent); background: #0f0e0c; }
+  .rchip.off { color: var(--bad); border-color: #62332c; }
+  .viz { margin-top: 8px; }
+  .wave { display: flex; align-items: center; gap: 3px; height: 26px; }
+  .wave i { flex: 1; max-width: 6px; background: var(--c); border-radius: 3px; height: 6px; animation: wv .9s ease-in-out infinite; opacity: .85; }
+  @keyframes wv { 0%,100% { height: 5px; } 50% { height: 24px; } }
+  .bar { position: relative; height: 8px; background: #0b0a09; border-radius: 4px; }
+  .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--c); border-radius: 4px; }
+  .bar .mk { position: absolute; top: -3px; bottom: -3px; width: 1px; background: var(--faint); }
+  .bar .mk.cand { background: var(--accent); width: 2px; } .bar .mk.end { background: var(--bad); width: 2px; }
+  .barfoot { display: flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--faint); margin-top: 5px; }
+  .gauge { display: flex; align-items: center; gap: 8px; font: 11px var(--mono); color: var(--dim); margin-bottom: 8px; }
+  .gauge .g { position: relative; flex: 1; height: 8px; background: #0b0a09; border-radius: 4px; }
+  .gauge .g i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--c); border-radius: 4px; }
+  .gauge .g b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ok); }
+  .spin { width: 18px; height: 18px; border: 2px solid #3a342c; border-top-color: var(--c); border-radius: 50%; animation: sp .8s linear infinite; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+  .ringrow { display: flex; align-items: center; gap: 10px; }
+  .ring { --p: 0; width: 44px; height: 44px; border-radius: 50%; flex: none;
+          background: conic-gradient(var(--c) calc(var(--p) * 1%), #0b0a09 0); display: grid; place-items: center; }
+  .ring span { width: 34px; height: 34px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; font: 10.5px var(--mono); color: var(--text); }
+
+  .meter { position: relative; height: 4px; background: #0b0a09; border-radius: 2px; margin: 8px 0 0; overflow: hidden; }
+  .meter i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--ok); transition: width .08s; }
+  .meter b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+  .nometer .meter { display: none; }
+
+  .controls { display: flex; align-items: center; gap: 10px; margin-top: 9px; }
+  .controls:has(.sides) { flex-direction: column; align-items: stretch; gap: 4px; }
+  .mic { width: 56px; height: 56px; border-radius: 50%; border: 0; background: var(--accent); color: #1a1408; font-weight: 700; font-size: 12px; flex: none;
+         box-shadow: 0 0 0 5px #2a2116, 0 6px 18px #0008; }
+  .mic.off { background: #2a251f; color: var(--accent); box-shadow: 0 0 0 5px #1b1814; outline: 1px solid var(--accent); }
+  .ctl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .ctl .cap { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .7px; }
+  .sides { flex: 1; display: flex; gap: 8px; }
+  .side { flex: 1; padding: 15px 6px; border-radius: 12px; border: 0; font-weight: 650; font-size: 15px; line-height: 1.2; }
+  .side small { display: block; font-weight: 400; font-size: 11px; opacity: .8; margin-top: 3px; }
+  .side.en { background: #24344a; color: #cfe0f5; } .side.pt { background: #233a29; color: #d3edd8; }
+  .side.armed { outline: 3px solid var(--accent); }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg button { flex: 1; padding: 7px 8px; background: transparent; border: 0; color: var(--dim); font-size: 13px; white-space: nowrap; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: #2a251f; color: var(--accent); }
+  .modeseg { margin-top: 10px; }
+
+  /* ---------- settings ---------- */
+  #settings { display: flex; flex-direction: column; background: var(--bg); min-height: 0;
+              position: fixed; left: 0; right: 0; bottom: 0; top: 0; z-index: 30; transform: translateY(102%); transition: transform .25s ease; }
+  body.show-settings #settings { transform: none; }
+  .sh { flex: none; padding: 12px 14px 8px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+  .sh h2 { margin: 0; font: 600 17px var(--serif); }
+  .sh .sp { flex: 1; }
+  #saved { font-size: 12px; color: var(--faint); transition: color .3s; white-space: nowrap; }
+  #saved.flash { color: var(--ok); }
+  .presets { flex: none; padding: 10px 14px 8px; border-bottom: 1px solid var(--line); }
+  .presets .row { display: flex; align-items: center; gap: 8px; }
+  .presets .seg { flex: 1; } .presets .cap { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .7px; margin-bottom: 6px; display: flex; justify-content: space-between; }
+  .presets .cap em { font-style: normal; color: var(--accent); }
+  .presets p { margin: 6px 0 0; font-size: 11.5px; color: var(--faint); }
+  #sbody { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 14px 18px; }
+  .sf { flex: none; display: flex; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: #151311; }
+  .sf button { flex: 1; padding: 11px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); font-size: 14px; }
+  .sf button.danger.arm { background: #3a1d19; border-color: var(--bad); color: #f0b3a8; }
+
+  details.grp { border-bottom: 1px solid var(--line); }
+  details.grp > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 14px 2px 12px; cursor: pointer; }
+  details.grp > summary::-webkit-details-marker { display: none; }
+  details.grp > summary .gt { white-space: nowrap; font: 600 15px var(--serif); letter-spacing: .3px; }
+  details.grp > summary .gs { font-size: 11.5px; color: var(--faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  details.grp > summary::after { content: ""; margin-left: auto; width: 7px; height: 7px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(45deg); transition: transform .15s; }
+  details.grp[open] > summary::after { transform: rotate(225deg); }
+  .chg { font-size: 10.5px; color: var(--accent); border: 1px solid #644c28; padding: 2px 7px; border-radius: 99px; }
+  .gbody { padding: 0 0 12px; }
+  .grpreset { display: flex; justify-content: flex-end; margin-top: 6px; }
+  .link { background: none; border: 0; color: var(--dim); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; padding: 4px 2px; }
+  .link:hover { color: var(--accent); }
+
+  details.blk { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+  details.blk > summary { list-style: none; display: flex; align-items: center; gap: 9px; padding: 11px 12px; cursor: pointer; }
+  details.blk > summary::-webkit-details-marker { display: none; }
+  .num { width: 22px; height: 22px; border-radius: 50%; background: #2a251f; color: var(--accent); font: 700 12px/22px var(--mono); text-align: center; flex: none; }
+  .bt { font-weight: 600; font-size: 14px; flex: 1; min-width: 0; }
+  .bt small { display: block; font-weight: 400; font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
+  .blkbody { padding: 0 12px 10px; border-top: 1px solid var(--line); }
+  details.blk.off .bt { color: var(--dim); }
+
+  .set { padding: 11px 0 9px; border-bottom: 1px solid #25221e; position: relative; }
+  .set:last-of-type { border-bottom: 0; }
+  .set.dis { opacity: .4; pointer-events: none; }
+  .set.changed::before { content: ""; position: absolute; left: -12px; top: 14px; width: 3px; height: 14px; border-radius: 2px; background: var(--accent); }
+  .set .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .set .lbl { font-size: 14px; }
+  .set .val { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
+  .set .meta { display: flex; justify-content: space-between; align-items: center; min-height: 20px; font-size: 11.5px; color: var(--faint); margin-top: 3px; }
+  .set .hint { margin: 2px 0 0; font-size: 11.5px; color: var(--faint); line-height: 1.35; }
+  .rst { background: none; border: 1px solid #644c28; color: var(--accent); border-radius: 6px; font-size: 11px; padding: 2px 8px; }
+  .exp { font-size: 10px; letter-spacing: .5px; text-transform: uppercase; color: var(--warn); border: 1px solid #5c5026; border-radius: 4px; padding: 1px 5px; margin-left: 6px; }
+  .rng { position: relative; padding: 8px 0 2px; }
+  .rng input { width: 100%; accent-color: var(--accent); margin: 0; display: block; height: 22px; }
+  .rng .dtick { position: absolute; top: 4px; width: 2px; height: 7px; background: var(--ok); border-radius: 1px; transform: translateX(-1px); }
+  .set select, .set input[type=text] { width: 100%; margin-top: 6px; background: #0f0e0c; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 8px; font-size: 14px; }
+  .set .seg { margin-top: 7px; }
+  .vrow { display: flex; gap: 8px; align-items: center; }
+  .vrow select { margin-top: 6px; flex: 1; }
+  .vrow .mini { margin-top: 6px; padding: 9px 12px; }
+
+  .sw { width: 40px; height: 23px; border-radius: 99px; background: #0f0e0c; border: 1px solid #3d372f; position: relative; flex: none; cursor: pointer; transition: background .15s; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 17px; height: 17px; border-radius: 50%; background: var(--dim); transition: transform .15s, background .15s; }
+  .sw[aria-checked=true] { background: #3a2f22; border-color: var(--accent); }
+  .sw[aria-checked=true]::after { transform: translateX(17px); background: var(--accent); }
+  .sw:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  #jsonbox { width: 100%; height: 150px; margin-top: 6px; background: #0a0908; color: var(--dim); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 11px/1.4 var(--mono); resize: vertical; }
+
+  /* ---------- flip + toast ---------- */
+  #flip { position: fixed; inset: 0; background: #0b0a09; display: none; flex-direction: column; z-index: 60; }
+  #flip.on { display: flex; }
+  #flip .half { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 24px; font: clamp(22px, 6vw, 40px)/1.25 var(--serif); }
+  #flip .t { transform: rotate(180deg); border-bottom: 1px solid var(--line); }
+  #flip .lang { font: 12px var(--sans); letter-spacing: 1px; text-transform: uppercase; color: var(--dim); margin-bottom: 10px; }
+  #flip .close { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
+  #toast { position: fixed; left: 50%; bottom: 90px; transform: translate(-50%, 20px); background: #2a251f; border: 1px solid var(--accent); color: var(--text);
+           padding: 8px 14px; border-radius: 99px; font-size: 13px; opacity: 0; pointer-events: none; transition: .2s; z-index: 70; }
+  #toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---------- desktop: settings is a permanent side panel ---------- */
+  @media (min-width: 1000px) {
+    .wrap { grid-template-columns: minmax(0, 1fr) 440px; }
+    #settings { position: static; transform: none; border-left: 1px solid var(--line); background: #0f0e0c; }
+    .gear, .doneBtn, .viewbtns { display: none !important; }
+    .conv { max-width: 760px; }
+    header.top h1 { font-size: 19px; }
+    .said { font-size: calc(23px * var(--ts)); }
+  }
+  /* ---------- spike additions ---------- */
+  #typed { display: none; gap: 8px; margin-top: 9px; }
+  body.show-typed #typed { display: flex; }
+  #typed input { flex: 1; min-width: 0; background: #0f0e0c; color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 9px; font-size: 14px; }
+  #typed button { padding: 8px 11px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel2); font-size: 13px; }
+  .card.say { border-left-color: var(--accent); }
+  .card.say .said { color: var(--accent); }
+  .set .act { margin-top: 6px; }
+  .learnline { font: 11.5px var(--mono); color: var(--dim); margin-top: 4px; }
+  .tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+  .caps { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+  .caps:empty { display: none; }
+  .live-tr { font: calc(19px * var(--ts))/1.3 var(--serif); color: var(--text); padding-left: 9px; border-left: 3px solid var(--c); }
+  .live-tr .tent { color: var(--dim); }
+  .live-tr .pending { font: 12px var(--mono); color: var(--faint); }
+  body.live-cap #partial { font: 13px/1.35 var(--sans); color: var(--dim); }
+  body.live-nosrc #partial { display: none; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <section class="conv">
+    <header class="top">
+      <h1>Translator <small>EN &harr; PT-BR &middot; spike</small></h1>
+      <span class="sp"></span>
+      <button class="ibtn" id="typeBtn">Type</button>
+      <button class="ibtn" id="flipBtn">Flip view</button>
+      <button class="ibtn gear" id="gearBtn">Settings</button>
+    </header>
+
+    <div id="log"><div class="divider" id="divider">Tap Start to listen</div></div>
+
+    <div id="dock">
+      <div id="live"></div>
+      <div class="meter"><i id="lvl"></i><b id="thr"></b></div>
+      <div id="typed">
+        <input id="text" type="text" placeholder="Type a phrase in either language" autocomplete="off">
+        <button id="send">Translate</button>
+        <button id="say">Speak only</button>
+      </div>
+      <div class="controls" id="controls"></div>
+    </div>
+  </section>
+
+  <aside id="settings">
+    <div class="sh">
+      <h2>Settings</h2>
+      <span class="sp"></span>
+      <span id="saved"><span class="dotmini"></span>All changes saved</span>
+      <button class="ibtn doneBtn" id="doneBtn">Done</button>
+    </div>
+    <div class="presets">
+      <div class="cap"><span>Preset</span><em id="presetNow">Balanced</em></div>
+      <div class="seg" id="presetSeg">
+        <button data-preset="quick">Quick</button>
+        <button data-preset="balanced">Balanced</button>
+        <button data-preset="patient">Patient</button>
+      </div>
+      <p>Presets set the turn-taking numbers and the grace window. Defaults are marked with a green tick on each slider. Everything is saved in this browser.</p>
+    </div>
+    <div id="sbody"></div>
+    <div class="sf">
+      <button id="copyJson">Copy settings as JSON</button>
+      <button id="resetAll" class="danger">Reset all</button>
+    </div>
+  </aside>
+</div>
+
+<div id="flip">
+  <div class="half t"><div class="lang" id="flipTopLang"></div><div id="flipTop">&nbsp;</div></div>
+  <div class="half"><div class="lang" id="flipBotLang"></div><div id="flipBot">&nbsp;</div></div>
+  <button class="ibtn close" id="flipClose">Close</button>
+</div>
+<div id="toast"></div>
+
+<script src="/vendor/ort.wasm.min.js"></script>
+<script src="/vendor/bundle.min.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const other = (l) => (l === "en" ? "pt" : "en");
+const NAME = { en: "English", pt: "Portugu\u00eas" };
+const LS_KEY = "tl-spike-settings-v1", LS_LEARN = "tl-spike-learned-v1", LS_ENGINE_MIGRATED = "tl-spike-engine-bergamot-v1";
+const OFFON = [[true, "On"], [false, "Off"]];
+let LID_STATE = "off";
+const VOICE_OPTS = { en: [["en_alba", "alba"]], pt: [["pt_rafael", "rafael"]] };
+
+/* ====================== settings model (spec section 12) ====================== */
+const TREE = [
+  { id: "tt", title: "Turn-taking", sub: "when a phrase counts as finished", open: true, blocks: [
+    { id: "b1", num: 1, title: "Silence before a candidate end", sum: (v) => (v.smart_on ? v.silence_smart : v.silence_only) + " ms" + (v.smart_on ? " then Smart Turn" : " ends it"), rows: [
+      { k: "silence_smart", label: "With Smart Turn on", type: "range", def: 300, min: 100, max: 1500, step: 50, unit: " ms", hint: "How long the voice must stop before Smart Turn is asked.", on: (v) => v.smart_on },
+      { k: "silence_only", label: "Silence-only mode", type: "range", def: 600, min: 250, max: 2000, step: 50, unit: " ms", hint: "Used when Smart Turn is off: this silence (plus any holds) ends the phrase.", on: (v) => !v.smart_on },
+    ]},
+    { id: "b2", num: 2, title: "Manual sides", sum: (v) => v.end_on_tap ? "tap ends, cap " + v.tap_cap + " ms" : "pauses end it", rows: [
+      { k: "end_on_tap", label: "End on tap only", type: "toggle", def: true, hint: "Tap a side, talk, tap again. Pauses never end the phrase." },
+      { k: "tap_cap", label: "Safety silence cap", type: "range", def: 3000, min: 1000, max: 8000, step: 250, unit: " ms", hint: "Ends the phrase anyway after this much silence (forgot to tap).", on: (v) => v.end_on_tap },
+    ]},
+    { id: "b3", num: 3, title: "Smart Turn", master: "smart_on", sum: (v) => v.smart_on ? v.smart_thr.toFixed(2) + " / every " + v.smart_recheck + " ms / give up " + v.smart_giveup : "off", rows: [
+      { k: "smart_thr", label: "Threshold", type: "range", def: 0.6, min: 0.3, max: 0.9, step: 0.05, unit: "", dec: 2, hint: "Score needed to call the phrase finished. Higher waits longer." },
+      { k: "smart_recheck", label: "Recheck every", type: "range", def: 450, min: 200, max: 1000, step: 50, unit: " ms" },
+      { k: "smart_giveup", label: "Give-up silence", type: "range", def: 2000, min: 800, max: 5000, step: 100, unit: " ms", hint: "If the model keeps saying 'not finished', end it here anyway." },
+    ]},
+    { id: "b4", num: 4, title: "Text clues", master: "clue_on", sum: (v) => v.clue_on ? "+" + v.clue_hold + " ms" : "off", rows: [
+      { k: "clue_punct", label: "Also hold when no closing punctuation", type: "toggle", def: false, hint: "Off by default: the recognizer's words-so-far carry no closing punctuation until the very end (measured), so this holds every phrase." },
+      { k: "clue_hold", label: "Extra hold", type: "range", def: 600, min: 100, max: 1500, step: 50, unit: " ms", hint: "Added when the words so far end in a connector (or lack closing punctuation)." },
+      { k: "words_en", label: "English connectors", type: "words", def: "and, but, because, or, so, that, if, when, which, the, a, to, of" },
+      { k: "words_pt", label: "Conectores em portugu\u00eas", type: "words", def: "e, mas, porque, que, ou, se, quando, para, com, de, do, da, o, a, um, uma" },
+    ]},
+    { id: "b5", num: 5, title: "Adaptive pause", sum: (v) => [v.short_on ? "short +" + v.short_add : "", v.learn_on ? "learn" : ""].filter(Boolean).join(" + ") || "off", rows: [
+      { k: "short_on", label: "Short-fragment rule", type: "toggle", def: true, hint: "A short burst of speech is probably a hesitation, not a whole phrase." },
+      { k: "short_ms", label: "Counts as short under", type: "range", def: 1500, min: 500, max: 3000, step: 100, unit: " ms", on: (v) => v.short_on },
+      { k: "short_add", label: "Extra hold for short", type: "range", def: 400, min: 100, max: 1200, step: 50, unit: " ms", on: (v) => v.short_on },
+      { k: "learn_on", label: "Learn each speaker's pause length", type: "toggle", def: false, exp: true, hint: "Experimental. Raises the base silence to the 80th percentile of pauses people resumed after, plus 150 ms (at most 1500)." },
+      { k: "_forget", label: "Learned pauses", type: "action", btn: "Forget learned pauses" },
+    ]},
+    { id: "b6", num: 6, title: "Grace window and merge", master: "grace_on", sum: (v) => v.grace_on ? v.grace_ms + " ms" : "off", rows: [
+      { k: "grace_ms", label: "Grace window", type: "range", def: 500, min: 100, max: 1500, step: 50, unit: " ms", hint: "Mic stays open while the translation is prepared. If the speaker continues, the pending translation is dropped and both parts are joined and translated again." },
+      { k: "join_ms", label: "Join window", type: "range", def: 1500, min: 500, max: 4000, step: 100, unit: " ms", hint: "A new phrase may continue the previous one only if it starts within this long of the previous phrase's last speech. Later speech, or speech in the other language, is a new turn. Bounds every join (grace, waiting for the translation, barge-in)." },
+    ]},
+    { id: "b7", num: 7, title: "Barge-in", master: "barge_on", defOff: true, sum: (v) => v.barge_on ? (v.barge_mode === "join" ? "stop + join" : "stop only") : "off", rows: [
+      { k: "barge_mode", label: "When someone talks over the voice", type: "seg", def: "stop", opts: [["stop", "Stop, new phrase"], ["join", "Stop and join"]], hint: "Join applies only inside the join window; otherwise the interruption is its own phrase." },
+      { k: "barge_thr", label: "Speech threshold", type: "range", def: 0.8, min: 0.5, max: 0.95, step: 0.05, unit: "", dec: 2, hint: "High on purpose: the phone's own speaker must not trigger it." },
+      { k: "barge_min", label: "Minimum speech", type: "range", def: 250, min: 100, max: 800, step: 50, unit: " ms" },
+      { k: "barge_ignore", label: "Ignore first part of playback", type: "range", def: 300, min: 0, max: 1000, step: 50, unit: " ms" },
+    ]},
+  ]},
+  { id: "li", title: "Listening", sub: "microphone and language choice", blocks: [
+    { id: "li1", flat: true, rows: [
+      { k: "mode", label: "Mode", type: "seg", def: "hands", opts: [["hands", "Hands-free"], ["manual", "Manual sides"]] },
+      { k: "detector", label: "Speech detector", type: "seg", def: "silero", opts: [["silero", "Silero (neural)"], ["energy", "Energy (loudness)"]], hint: "Changing it restarts the microphone." },
+      { k: "silero_thr", label: "Silero speech threshold", type: "range", def: 0.5, min: 0.2, max: 0.9, step: 0.05, unit: "", dec: 2, hint: "Speech starts above this; it continues until the score falls 0.15 below it.", on: (v) => v.detector === "silero" },
+      { k: "energy_sens", label: "Energy sensitivity", type: "range", def: 3, min: 1.5, max: 8, step: 0.5, unit: "x noise", dec: 1, on: (v) => v.detector === "energy" },
+      { k: "asr_latency", label: "Recognizer speed", type: "seg", def: "low", opts: [["accurate", "Accurate"], ["balanced", "Balanced"], ["low", "Fast"]], hint: "How far ahead the recognizer listens before releasing words: about 2 s, 1.1 s or 0.3 s. Faster gives more live captions and may cost accuracy (spec 16). Applies from the next phrase." },
+      { k: "lang_rule", label: "When unsure which language", type: "select", def: "other", opts: [["other", "Flip to the other language"], ["latch", "Keep the last language"]] },
+      { k: "floor", label: "Confidence floor", type: "select", def: "0.70", opts: [["0.60", "0.60"], ["0.70", "0.70"], ["0.80", "0.80"], ["0.90", "0.90"]] },
+      { k: "lid", label: "Audio language ID", type: "toggle", def: false, exp: true, hint: "Experimental, needs the server started with --lid. Did worse than text on short replies in the spike.", on: () => LID_STATE === "ready" },
+    ]},
+  ]},
+  { id: "tr", title: "Translation", sub: "engine and correction", blocks: [
+    { id: "tr1", flat: true, rows: [
+      { k: "engine", label: "Engine", type: "select", def: "bergamot", opts: [["bergamot", "Bergamot (offline, fast)"], ["google", "Google (unofficial, answers 429 now)"], ["glm", "Brain: glm-flash"], ["deepseek", "Brain: deepseek-flash"]] },
+      { k: "refine", label: "Brain correction", type: "seg", def: "show", opts: [["show", "Show when it differs"], ["off", "Off"]], hint: "The fast answer is spoken at once; the brain checks it with context and offers a better one." },
+      { k: "live_mode", label: "Live caption (what the other person reads while you talk)", type: "select", def: "hybrid", opts: [["hybrid", "Finished sentences fixed + current sentence live"], ["retranslate", "Retranslate everything on each update"], ["stable", "Retranslate, show only what held still"], ["sentences", "Finished sentences only"], ["off", "Off: show the speaker's own words"]], hint: "Live captions always use Bergamot (the brain takes about 2 s per call); the brain still checks at the end. Updates every 'Update the live caption every' (default 0.5 s)." },
+      { k: "live_poll_ms", label: "Update the live caption every", type: "range", def: 500, min: 250, max: 1500, step: 50, unit: " ms", hint: "How often the page asks for new words (and, in a live mode, a translation), while talking and during pauses.", on: (v) => v.live_mode !== "off" },
+      { k: "live_src", label: "Show the speaker's own words under the caption", type: "toggle", def: true, on: (v) => v.live_mode !== "off" },
+      { k: "pre_on", label: "Translate sentences while they speak", type: "toggle", def: true, hint: "Each finished sentence is translated and its voice prepared while the speaker goes on; the translation shows at once (here and in flip view) and is spoken at the end without waiting." },
+      { k: "prevoice_on", label: "Also prepare the voice while they speak", type: "toggle", def: false, hint: "Saves the voice wait at the end, but synthesis competes with the recognizer for the desk's CPU (measured: a longer recognizer tail).", on: (v) => v.pre_on },
+      { k: "revise_on", label: "Full-context check at the end", type: "toggle", def: true, hint: "Translates the whole paragraph once more and shows a revised version when it differs. Spoken only if you tap.", on: (v) => v.pre_on },
+      { k: "revise_ratio", label: "Counts as revised below similarity", type: "range", def: 0.9, min: 0.5, max: 1, step: 0.01, unit: "", dec: 2, on: (v) => v.pre_on && v.revise_on },
+    ]},
+  ]},
+  { id: "vo", title: "Voice", sub: "who speaks each language", blocks: [
+    { id: "vo1", flat: true, rows: [
+      { k: "voice_en", label: "English voice", type: "voice", def: "en_alba", lang: "en" },
+      { k: "voice_pt", label: "Voz em portugu\u00eas", type: "voice", def: "pt_rafael", lang: "pt" },
+    ]},
+  ]},
+  { id: "di", title: "Display", sub: "what the screen shows", blocks: [
+    { id: "di1", flat: true, rows: [
+      { k: "across", label: "Across the table speaks (flip view)", type: "seg", def: "en", opts: [["en", "English"], ["pt", "Portugu\u00eas"]] },
+      { k: "text_size", label: "Text size", type: "seg", def: "m", opts: [["s", "Small"], ["m", "Medium"], ["l", "Large"]] },
+      { k: "show_orig", label: "Show the original line", type: "toggle", def: true },
+      { k: "show_timing", label: "Show the timing line on cards", type: "toggle", def: true },
+    ]},
+  ]},
+  { id: "dg", title: "Diagnostics", sub: "for tuning, not for the table", blocks: [
+    { id: "dg1", flat: true, rows: [
+      { k: "show_meter", label: "Show the level meter", type: "toggle", def: true },
+      { k: "show_reason", label: "Show why it is holding", type: "toggle", def: true },
+    ]},
+    { id: "dg2", json: true },
+  ]},
+];
+const PRESETS = {
+  quick:    { silence_smart: 200, silence_only: 400, smart_thr: 0.5, smart_recheck: 350, smart_giveup: 1200, clue_hold: 300, short_add: 200, grace_ms: 300, tap_cap: 2000 },
+  balanced: {},
+  patient:  { silence_smart: 500, silence_only: 900, smart_thr: 0.7, smart_recheck: 600, smart_giveup: 3000, clue_hold: 900, short_add: 600, grace_ms: 800, tap_cap: 5000 },
+};
+const PRESET_NAME = { quick: "Quick", balanced: "Balanced", patient: "Patient", custom: "Custom" };
+
+const ROWS = [], DEF = {};
+TREE.forEach((g) => g.blocks.forEach((b) => {
+  if (b.master) { DEF[b.master] = { k: b.master, def: !b.defOff }; ROWS.push({ r: DEF[b.master], b, g, master: true }); }
+  (b.rows || []).forEach((r) => { if (r.type !== "action") ROWS.push({ r, b, g }); });
+}));
+const DEFAULTS = {}; ROWS.forEach((x) => { DEFAULTS[x.r.k] = x.r.def; });
+const BYKEY = {}; ROWS.forEach((x) => { BYKEY[x.r.k] = x; });
+const PRESET_KEYS = Object.keys(Object.assign({}, PRESETS.quick, PRESETS.patient));
+
+let V = Object.assign({}, DEFAULTS);
+try {
+  const raw = localStorage.getItem(LS_KEY);
+  if (raw) { const o = JSON.parse(raw); Object.keys(o).forEach((k) => { if (k in DEFAULTS && typeof o[k] === typeof DEFAULTS[k]) V[k] = o[k]; }); }
+  // Google answers 429 now: a saved "google" moves to Bergamot ONCE (a later deliberate pick stays).
+  if (!localStorage.getItem(LS_ENGINE_MIGRATED)) {
+    if (V.engine === "google") { V.engine = "bergamot"; if (raw) localStorage.setItem(LS_KEY, JSON.stringify(Object.assign(JSON.parse(raw), { engine: "bergamot" }))); }
+    localStorage.setItem(LS_ENGINE_MIGRATED, "1");
+  }
+} catch (e) { toastLater("Saved settings could not be read: " + e); }
+function toastLater(m) { setTimeout(() => toast(m), 500); }
+
+function persist() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(V)); } catch (e) { toast("Settings not saved: " + e); return; }
+  const s = $("saved"); s.classList.add("flash"); s.innerHTML = '<span class="dotmini"></span>Saved';
+  clearTimeout(persist.t);
+  persist.t = setTimeout(() => { s.classList.remove("flash"); s.innerHTML = '<span class="dotmini"></span>All changes saved'; }, 1400);
+}
+function setV(k, val) {
+  const was = V[k]; V[k] = val; persist(); sync();
+  if (k === "detector" && was !== val && E.running) { stopMic(); startMic().catch((e) => fail("microphone: " + e)); }
+  if (k === "mode") disarm();
+}
+function resetKeys(keys) {
+  const det = V.detector; keys.forEach((k) => { V[k] = DEFAULTS[k]; }); persist(); sync();
+  if (V.detector !== det && E.running) { stopMic(); startMic().catch((e) => fail("microphone: " + e)); }
+}
+const blockKeys = (b) => (b.master ? [b.master] : []).concat((b.rows || []).filter((r) => r.type !== "action").map((r) => r.k));
+const isChanged = (k) => V[k] !== DEFAULTS[k];
+function fmt(r, v) {
+  if (r.type === "range") return (r.dec != null ? Number(v).toFixed(r.dec) : v) + r.unit;
+  if (r.type === "toggle") return v ? "on" : "off";
+  if (r.type === "words") return String(v);
+  if (r.type === "voice") return String(v).slice(3).replace(/_/g, " ");
+  const o = (r.opts || []).find((x) => String(x[0]) === String(v));
+  return o ? o[1] : String(v);
+}
+const preset = () => {
+  for (const name of ["quick", "balanced", "patient"]) {
+    const want = Object.assign({}, DEFAULTS, PRESETS[name]);
+    if (PRESET_KEYS.every((k) => V[k] === want[k])) return name;
+  }
+  return "custom";
+};
+
+/* ====================== settings DOM ====================== */
+function swHtml(k, extra) { return '<span class="sw" role="switch" tabindex="0" data-sw="' + k + '" ' + (extra || "") + '></span>'; }
+function voiceOpts(r) { return VOICE_OPTS[r.lang].map((o) => '<option value="' + o[0] + '">' + esc(o[1]) + (o[0] === r.def ? " (default)" : "") + "</option>").join(""); }
+function rowHtml(r) {
+  if (r.type === "action") return '<div class="set" data-row="' + r.k + '"><div class="top"><span class="lbl">' + r.label + '</span></div><div class="learnline" id="learnline"></div><button class="mini act" data-act="' + r.k + '">' + r.btn + "</button></div>";
+  let top = '<span class="lbl">' + r.label + (r.exp ? '<span class="exp">experimental</span>' : "") + "</span>";
+  let ctl = "";
+  if (r.type === "toggle") top += swHtml(r.k);
+  else if (r.type !== "words" && r.type !== "select" && r.type !== "voice") top += '<span class="val"></span>';
+  if (r.type === "range") {
+    const pct = ((r.def - r.min) / (r.max - r.min)) * 100;
+    ctl = '<div class="rng"><input type="range" data-k="' + r.k + '" min="' + r.min + '" max="' + r.max + '" step="' + r.step + '"><i class="dtick" style="left:' + pct + '%"></i></div>';
+  } else if (r.type === "seg") {
+    ctl = '<div class="seg">' + r.opts.map((o) => '<button data-seg="' + r.k + '" data-v="' + o[0] + '">' + o[1] + "</button>").join("") + "</div>";
+  } else if (r.type === "select") {
+    ctl = '<select data-k="' + r.k + '">' + r.opts.map((o) => '<option value="' + o[0] + '">' + o[1] + "</option>").join("") + "</select>";
+  } else if (r.type === "voice") {
+    ctl = '<div class="vrow"><select data-k="' + r.k + '">' + voiceOpts(r) + '</select><button class="mini" data-prev="' + r.k + '">' + (r.lang === "pt" ? "Ouvir" : "Preview") + "</button></div>";
+  } else if (r.type === "words") {
+    ctl = '<input type="text" data-k="' + r.k + '" spellcheck="false" autocomplete="off">';
+  }
+  const meta = '<div class="meta"><span>default: ' + esc(fmt(r, r.def)) + '</span><button class="rst" data-reset="' + r.k + '" hidden>Reset</button></div>';
+  return '<div class="set" data-row="' + r.k + '"><div class="top">' + top + "</div>" + ctl + meta + (r.hint ? '<p class="hint">' + r.hint + "</p>" : "") + "</div>";
+}
+function blockHtml(g, b) {
+  if (b.json) return '<details class="blk" id="blk-json"><summary><span class="num">{}</span><span class="bt">Settings as JSON<small>for sharing tuning numbers</small></span></summary><div class="blkbody"><textarea id="jsonbox" readonly></textarea></div></details>';
+  if (b.flat) return '<div class="blk flatblk" style="padding:0 12px 4px;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin-bottom:8px">' + b.rows.map(rowHtml).join("") + "</div>";
+  return '<details class="blk" data-blk="' + b.id + '"><summary><span class="num">' + b.num + '</span><span class="bt">' + b.title +
+    "<small></small></span>" + '<span class="chg" hidden></span>' + (b.master ? swHtml(b.master, 'data-master="1"') : "") +
+    '</summary><div class="blkbody">' + b.rows.map(rowHtml).join("") +
+    '<div class="grpreset"><button class="link" data-resetblk="' + b.id + '">Reset this group</button></div></div></details>';
+}
+function buildSettings() {
+  $("sbody").innerHTML = TREE.map((g) =>
+    '<details class="grp" data-grp="' + g.id + '"' + (g.open ? " open" : "") + '><summary><span class="gt">' + g.title + '</span><span class="gs">' + g.sub +
+    '</span><span class="chg" hidden></span></summary><div class="gbody">' + g.blocks.map((b) => blockHtml(g, b)).join("") +
+    '<div class="grpreset"><button class="link" data-resetgrp="' + g.id + '">Reset all of ' + g.title + "</button></div></div></details>"
+  ).join("");
+}
+function rowEl(k) { return document.querySelector('[data-row="' + k + '"]'); }
+function enabled(x) { const m = x.b.master ? V[x.b.master] : true; return m && (x.r.on ? x.r.on(V) : true); }
+function sync() {
+  ROWS.forEach((x) => {
+    const r = x.r, k = r.k;
+    if (x.master) { const sw = document.querySelector('[data-sw="' + k + '"]'); if (sw) sw.setAttribute("aria-checked", V[k]); return; }
+    const root = rowEl(k); if (!root) return;
+    root.classList.toggle("changed", isChanged(k));
+    root.classList.toggle("dis", !enabled(x));
+    root.querySelector(".rst").hidden = !isChanged(k);
+    const val = root.querySelector(".val"); if (val) val.textContent = fmt(r, V[k]);
+    if (r.type === "toggle") root.querySelector(".sw").setAttribute("aria-checked", V[k]);
+    if (r.type === "range") { const i = root.querySelector("input"); if (i.value !== String(V[k])) i.value = V[k]; }
+    if (r.type === "select" || r.type === "voice") root.querySelector("select").value = V[k];
+    if (r.type === "words") { const i = root.querySelector("input"); if (document.activeElement !== i) i.value = V[k]; }
+    if (r.type === "seg") root.querySelectorAll("[data-seg]").forEach((bt) => bt.classList.toggle("on", bt.dataset.v === String(V[k])));
+  });
+  TREE.forEach((g) => {
+    let gc = 0;
+    g.blocks.forEach((b) => {
+      if (!b.rows) return;
+      const n = blockKeys(b).filter(isChanged).length; gc += n;
+      const d = document.querySelector('[data-blk="' + b.id + '"]'); if (!d) return;
+      d.classList.toggle("off", !!b.master && !V[b.master]);
+      d.querySelector(".bt small").textContent = b.sum ? b.sum(V) : "";
+      const c = d.querySelector(".chg"); c.hidden = !n; c.textContent = n + " changed";
+    });
+    const gd = document.querySelector('[data-grp="' + g.id + '"]');
+    const c = gd.querySelector(":scope > summary .chg"); c.hidden = !gc; c.textContent = gc + " changed";
+  });
+  const p = preset();
+  $("presetNow").textContent = PRESET_NAME[p];
+  document.querySelectorAll("[data-preset]").forEach((bt) => bt.classList.toggle("on", bt.dataset.preset === p));
+  $("jsonbox").value = jsonText();
+  const ll = $("learnline"); if (ll) ll.textContent = learnText();
+  applyDisplay(); renderControls();
+}
+function jsonText() { return JSON.stringify(Object.assign({ _preset: preset(), _learned_pauses_ms: LEARN.slice() }, V), null, 1); }
+function applyDisplay() {
+  document.documentElement.style.setProperty("--ts", { s: 0.88, m: 1, l: 1.25 }[V.text_size]);
+  document.body.classList.toggle("no-timing", !V.show_timing);
+  document.body.classList.toggle("no-orig", !V.show_orig);
+  document.body.classList.toggle("nometer", !V.show_meter);
+  document.body.classList.toggle("live-cap", V.live_mode !== "off");
+  document.body.classList.toggle("live-nosrc", V.live_mode !== "off" && !V.live_src);
+  $("thr").style.left = Math.round(startThr() * 100) + "%";
+}
+
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  const sw = t.closest("[data-sw]");
+  if (sw) { e.preventDefault(); setV(sw.dataset.sw, !V[sw.dataset.sw]); return; }
+  const sg = t.closest("[data-seg]");
+  if (sg) { const k = sg.dataset.seg; const o = BYKEY[k].r.opts.find((x) => String(x[0]) === sg.dataset.v)[0]; setV(k, o); return; }
+  const rs = t.closest("[data-reset]"); if (rs) { resetKeys([rs.dataset.reset]); return; }
+  const rb = t.closest("[data-resetblk]");
+  if (rb) { const b = TREE.flatMap((g) => g.blocks).find((x) => x.id === rb.dataset.resetblk); resetKeys(blockKeys(b)); return; }
+  const rg = t.closest("[data-resetgrp]");
+  if (rg) { const g = TREE.find((x) => x.id === rg.dataset.resetgrp); resetKeys(g.blocks.flatMap(blockKeys)); toast(g.title + " reset to defaults"); return; }
+  const pr = t.closest("[data-preset]");
+  if (pr) { PRESET_KEYS.forEach((k) => { V[k] = DEFAULTS[k]; }); Object.assign(V, PRESETS[pr.dataset.preset]); persist(); sync(); toast(PRESET_NAME[pr.dataset.preset] + " preset applied"); return; }
+  const pv = t.closest("[data-prev]");
+  if (pv) { const r = BYKEY[pv.dataset.prev].r; say(SAMPLE[r.lang], { force: r.lang }); return; }
+  const ac = t.closest("[data-act]");
+  if (ac && ac.dataset.act === "_forget") { LEARN.length = 0; saveLearn(); sync(); toast("Learned pauses forgotten"); return; }
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.key === " " || e.key === "Enter") && e.target.matches && e.target.matches("[data-sw]")) { e.preventDefault(); setV(e.target.dataset.sw, !V[e.target.dataset.sw]); }
+});
+$("sbody").addEventListener("input", (e) => { const i = e.target; if (i.type === "range") setV(i.dataset.k, Number(i.value)); });
+$("sbody").addEventListener("change", (e) => { const i = e.target; if (i.type !== "range" && i.dataset.k) setV(i.dataset.k, i.value); });
+let armTimer = null;
+$("resetAll").addEventListener("click", () => {
+  const b = $("resetAll");
+  if (!b.classList.contains("arm")) { b.classList.add("arm"); b.textContent = "Tap again to confirm"; armTimer = setTimeout(() => { b.classList.remove("arm"); b.textContent = "Reset all"; }, 3000); return; }
+  clearTimeout(armTimer); b.classList.remove("arm"); b.textContent = "Reset all";
+  LEARN.length = 0; saveLearn();
+  resetKeys(Object.keys(DEFAULTS)); toast("All settings back to defaults");
+});
+$("copyJson").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(jsonText()); toast("Settings JSON copied"); }
+  catch (e) { document.querySelector("#blk-json").open = true; document.querySelector('[data-grp="dg"]').open = true; $("jsonbox").select(); toast("Clipboard blocked: JSON selected below (Diagnostics)"); }
+});
+
+/* ====================== learned pauses (option 5) ====================== */
+const LEARN = [];
+try { const l = JSON.parse(localStorage.getItem(LS_LEARN) || "[]"); if (Array.isArray(l)) l.forEach((x) => LEARN.push(Number(x))); } catch (e) { /* starts empty */ }
+function saveLearn() { try { localStorage.setItem(LS_LEARN, JSON.stringify(LEARN)); } catch (e) { toast("Learned pauses not saved: " + e); } }
+function learnPause(ms) { LEARN.push(Math.round(ms)); while (LEARN.length > 40) LEARN.shift(); saveLearn(); }
+function learnedP80() { if (LEARN.length < 5) return null; const s = LEARN.slice().sort((a, b) => a - b); return s[Math.floor(0.8 * (s.length - 1))]; }
+function learnText() { const p = learnedP80(); return LEARN.length + " pauses heard" + (p == null ? " (needs 5)" : ", 80th percentile " + p + " ms"); }
+
+/* ====================== engine state ====================== */
+const E = {
+  running: false, state: "idle", ctx: null, stream: null, proc: null, vad: null,
+  noise: 0.004, calib: 0, ring: [], startMs: 0, resumeMs: 0, bargeMs: 0,
+  U: null, T: null, speakStart: 0, speakingTurn: null,
+  next: "auto", armed: "", prev: "", history: [], e2e: [], lastProb: 0,
+};
+const P = { nextT: 0, srcs: [], done: true, firstT: null };
+const SAMPLE = { en: "Hello! I will be your interpreter today. Please speak naturally.", pt: "Ol\u00e1! Eu vou ser o seu int\u00e9rprete hoje. Pode falar naturalmente." };
+
+function audioCtx() { if (!E.ctx) E.ctx = new (window.AudioContext || window.webkitAudioContext)(); E.ctx.resume(); return E.ctx; }
+function startThr() { return V.detector === "silero" ? V.silero_thr : 0.5; }
+function opts(extra) {
+  return new URLSearchParams({ engine: V.engine, rule: V.lang_rule, floor: V.floor, prev: E.prev, force: "",
+    lid: V.lid && LID_STATE === "ready" ? "1" : "", voice_en: V.voice_en, voice_pt: V.voice_pt,
+    pre: V.pre_on ? "1" : "", prevoice: V.prevoice_on ? "1" : "", revise: V.revise_on ? "1" : "", revise_ratio: V.revise_ratio, ...extra }).toString();
+}
+
+/* ---- the recognizer queue (spec section 14) ----
+   The server holds one phrase at a time. Every call that touches the
+   recognizer -- start, feed, check, finish, cancel, of ANY phrase -- goes
+   through this one FIFO, in the order the page issues them, so a phrase's
+   start can never overtake the previous phrase's finish. The queue itself
+   never rejects: one call's failure belongs to its phrase only, and every
+   call has a deadline, so a lost request cannot stall the queue. */
+let LANE = Promise.resolve();
+const LANE_TIMEOUT_MS = 20000;
+function laneRun(task) {
+  const p = LANE.then(task);
+  LANE = p.then(() => {}, () => {});
+  return p;
+}
+function post(url, body) {
+  return fetch(url, { method: "POST", body, signal: AbortSignal.timeout(LANE_TIMEOUT_MS) })
+    .then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; }));
+}
+
+class Upload {
+  constructor(onError) {
+    this.buf = []; this.n = 0; this.id = null; this.err = null; this.onError = onError;
+    this.run(() => post("/api/stream/start?latency=" + V.asr_latency).then((j) => { this.id = j.id; })).catch(() => {});
+  }
+  // One phrase's calls, on the shared queue. After its first failure the rest
+  // of THIS phrase are skipped and the failure is reported once.
+  run(fn) {
+    return laneRun(() => { if (this.err) throw this.err; return fn(); })
+      .catch((e) => { if (!this.err) { this.err = e; this.onError(e); } throw e; });
+  }
+  push(pcm) { this.buf.push(pcm); this.n += pcm.length; if (this.n >= 4000) this.flush(); }
+  flush() {
+    if (!this.n) return;
+    const out = new Int16Array(this.n); let o = 0;
+    for (const c of this.buf) { out.set(c, o); o += c.length; }
+    this.buf = []; this.n = 0;
+    this.run(() => post("/api/stream/feed?id=" + this.id, out.buffer)).catch(() => {});
+  }
+  check(smart, trimMs) {
+    this.flush();
+    return this.run(() => post("/api/stream/check?id=" + this.id + "&smart=" + (smart ? "1" : "") + "&trim_ms=" + Math.round(trimMs || 0)));
+  }
+  finish() { this.flush(); return this.run(() => post("/api/stream/finish?id=" + this.id)); }
+  cancel() { this.run(() => post("/api/stream/cancel?id=" + this.id)).catch(() => {}); }
+}
+const joinWords = (a, b) => (a + " " + b).split(/\s+/).filter(Boolean).join(" ");
+
+/* ---- detectors: both hand every frame to onFrame(pcm16k, prob, ms) ---- */
+function f32ToI16(f) { const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++) o[i] = Math.max(-1, Math.min(1, f[i])) * 32767; return o; }
+async function startSilero() {
+  E.vad = await vad.MicVAD.new({
+    model: "v5", baseAssetPath: "/vendor/", onnxWASMBasePath: "/vendor/",
+    audioContext: E.ctx,   // resumed inside the tap; one the VAD makes itself after its awaits stays suspended on iOS
+    ortConfig: (ort) => { ort.env.wasm.numThreads = 1; },
+    redemptionMs: 60000, minSpeechMs: 250, preSpeechPadMs: 0,      // its own segments are unused: the page decides
+    getStream: () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }),
+    onFrameProcessed: (p, frame) => onFrame(f32ToI16(frame), p.isSpeech, (frame.length / 16000) * 1000),
+    onSpeechStart: () => {}, onSpeechEnd: () => {}, onVADMisfire: () => {},
+  });
+  E.vad.start();
+}
+function downsample(f) {
+  const r = E.ctx.sampleRate / 16000, n = Math.floor(f.length / r), out = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * r), b = Math.max(a + 1, Math.floor((i + 1) * r));
+    let s = 0; for (let j = a; j < b; j++) s += f[j];
+    out[i] = Math.max(-1, Math.min(1, s / (b - a))) * 32767;
+  }
+  return out;
+}
+async function startEnergy() {
+  E.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  audioCtx(); E.calib = 0;
+  const src = E.ctx.createMediaStreamSource(E.stream);
+  E.proc = E.ctx.createScriptProcessor(1024, 1, 1);
+  E.proc.onaudioprocess = (e) => {
+    const f = e.inputBuffer.getChannelData(0);
+    let sum = 0; for (let i = 0; i < f.length; i++) sum += f[i] * f[i];
+    const rms = Math.sqrt(sum / f.length), ms = (f.length / E.ctx.sampleRate) * 1000;
+    if (E.calib < 15) { E.noise = E.calib === 0 ? rms : E.noise * 0.8 + rms * 0.2; E.calib++; return; }
+    const thr = Math.max(0.0025, E.noise * V.energy_sens);
+    const prob = Math.min(1, rms / (2 * thr));                 // the gate maps to 0.5 on the Silero scale
+    if (prob < 0.35 && !E.U) E.noise = E.noise * 0.97 + rms * 0.03;
+    onFrame(downsample(f), prob, ms);
+  };
+  src.connect(E.proc); E.proc.connect(E.ctx.destination);       // needed for the callback; it writes silence
+}
+async function startMic() {
+  audioCtx();
+  if (V.detector === "silero") await startSilero(); else await startEnergy();
+  E.running = true; setState("listening");
+}
+function stopMic() {
+  E.running = false;
+  if (E.U) { E.U.up.cancel(); E.U = null; }
+  if (E.vad) { E.vad.destroy(); E.vad = null; }
+  if (E.proc) { E.proc.disconnect(); E.proc = null; }
+  if (E.stream) { E.stream.getTracks().forEach((t) => t.stop()); E.stream = null; }
+  disarm(); setState("idle");
+}
+
+/* ====================== turn-taking (options 1-7) ====================== */
+function mayStart() { return E.running && (V.mode === "hands" || E.armed); }
+
+function onFrame(pcm, prob, ms) {
+  E.lastProb = prob;
+  E.ring.push(pcm); let rl = 0; for (let i = E.ring.length - 1; i >= 0; i--) { rl += ms; if (rl > 600) { E.ring.splice(0, i); break; } }
+  if (!E.running) return;
+  const thr = startThr();
+  if (E.state === "speaking") { if (V.barge_on) bargeCheck(prob, ms); return; }
+  // Option 6: did the speaker go on? Accepted for the grace window AND for as
+  // long as the translation has not started playing (measured: a 1 s pause
+  // resumed 39 ms after a 500 ms window closed, while still translating).
+  if (E.T && V.grace_on && !E.T.dropped && (E.T.phase === "grace" || E.state === "translating") && mayJoin(E.T)) {
+    if (prob >= thr) { E.resumeMs += ms; if (E.resumeMs >= 96) resume(); } else E.resumeMs = 0;
+    return;
+  }
+  if (E.T) return;                                       // translating without grace: mic gated
+  const U = E.U;
+  if (!U) {
+    if (!mayStart()) { E.startMs = 0; return; }
+    if (prob >= thr) { E.startMs += ms; if (E.startMs >= 96) begin({}); } else E.startMs = 0;
+    return;
+  }
+  U.up.push(pcm); U.totalMs += ms;
+  if (prob >= thr - 0.15) {
+    if (U.silenceMs >= 150) { if (U.holding) U.resumes++; learnPause(U.silenceMs); }   // recorded always; used only when learn_on
+    U.silenceMs = 0; U.speechMs += ms; U.lastVoiceT = performance.now(); U.p = null; U.checkAt = -1;
+    if (U.holding) { U.holding = false; setState("hearing"); }
+  } else {
+    U.silenceMs += ms;
+    decide();
+  }
+  if (E.U && U.totalMs > 25000) end("25 s cap");
+  // While talking AND during a pause: the listener reads the last words then.
+  if (E.U && (E.state === "hearing" || E.state === "hold") && performance.now() - U.lastPoll > V.live_poll_ms && !U.checking) poll(false);
+}
+
+// Section 15: the ONE rule for continuing a phrase. Only speech that starts
+// within join_ms of the previous phrase's last speech may join it; anything
+// later is a new phrase, so a join can never drag old turns along.
+function mayJoin(T) { return !!(T && T.t && T.t.tEnd) && performance.now() - T.t.tEnd <= V.join_ms; }
+
+function begin(o) {
+  E.startMs = 0; E.resumeMs = 0;
+  const U = { up: null, totalMs: 0, speechMs: 0, silenceMs: 0, lastVoiceT: performance.now(), p: null, text: "",
+    checkAt: -1, checking: false, lastPoll: performance.now(), holding: false, resumes: 0,
+    prefixP: o.prefixP || Promise.resolve(""), parts: o.parts || 1, gapMs: o.gapMs || 0, side: E.armed,
+    forced: E.armed || (E.next !== "auto" ? E.next : ""), replaceCard: o.replaceCard || null, interrupted: o.interrupted || null,
+    preSent: 0, caps: [] };
+  // A refused or broken stream fails this phrase once. What was already heard
+  // of it (the earlier parts) goes on the error card with Retry: never lost.
+  U.up = new Upload((e) => {
+    if (E.U === U) E.U = null;
+    if (E.T && E.T.U === U) { clearTimeout(E.T.timer); E.T.dropped = true; E.T = null; }
+    // The server may still hold the stream (a lost upload): release it, on the queue.
+    laneRun(() => (U.up.id ? post("/api/stream/cancel?id=" + U.up.id) : null)).catch(() => {});
+    U.prefixP.then((prefix) => fail("stream: " + e.message, prefix || null));
+  });
+  for (const f of E.ring) U.up.push(f);                    // pre-roll: quiet onsets start below the gate
+  E.U = U; setState("hearing");
+}
+
+function poll(smart) {
+  const U = E.U; if (!U || U.checking) return;
+  U.checking = true; U.lastPoll = performance.now();
+  const at = U.silenceMs;
+  U.up.check(smart, Math.max(0, at - SMART_TAIL_MS)).then((j) => {
+    U.checking = false; U.text = j.text;
+    if ((V.pre_on || V.live_mode === "hybrid" || V.live_mode === "sentences") && E.U === U) prepareCommitted(U, j.committed || "");
+    if (E.U === U) liveUpdate(U, j.text || "");
+    if (smart && E.U === U && U.silenceMs >= at) { U.p = j.p; U.smartMs = j.smart_ms; }
+    if (E.U === U) { updatePartial(); if (U.silenceMs > 0) decide(); }
+  }).catch(() => { U.checking = false; });     // reported once by the phrase's onError
+}
+
+const SMART_TAIL_MS = 300;      // Smart Turn always scores the speech plus this much silence
+// Option 1: each sentence the recognizer has committed (it ends in . ? ! and
+// the speaker has moved on) is translated and voiced now. Split exactly as
+// the server's source_sentences() so the end of the phrase finds it again.
+function prepareCommitted(U, committed) {
+  const sents = committed.split(/(?<=[.!?\u2026])\s+/).map((x) => x.trim()).filter((x) => /[.!?\u2026]["')]?$/.test(x));
+  // With sentence prep off, these exist only for the caption: fast engine, no voice.
+  const extra = V.pre_on ? {} : { engine: "bergamot", prevoice: "" };
+  for (let i = U.preSent; i < sents.length; i++) {
+    const slot = { src: sents[i], tr: null, err: null, t0: performance.now() };
+    U.caps.push(slot);
+    fetch("/api/pre?" + liveOpts(U, extra), { method: "POST", body: JSON.stringify({ text: sents[i] }), headers: { "Content-Type": "application/json" } })
+      .then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error); return j; }))
+      .then((j) => {
+        slot.tr = j.translation; slot.tgt = j.tgt; slot.src_lang = j.src; slot.ms = Math.round(performance.now() - slot.t0);
+        lockDirection(U, j);
+        if (V.live_mode === "hybrid") {
+          // The live text covered this sentence: drop it, void any live reply
+          // asked before it was fixed, and ask again for what is left.
+          U.live = null; U.liveSrc = null; U.liveGen = (U.liveGen || 0) + 1;
+          if (E.U === U) liveUpdate(U, U.text || "");
+        }
+        renderCaps();
+      })
+      // A failed sentence stays out of the fixed run, so the live part keeps translating it.
+      .catch((e) => { slot.err = e.message; renderCaps(); });
+  }
+  U.preSent = Math.max(U.preSent, sents.length);
+  renderCaps();
+}
+// Section 16: the live caption is the TRANSLATION, so the person across can
+// follow while the speaker talks. Hybrid: finished sentences come from
+// prepareCommitted() and never change; only the text after the leading run of
+// translated sentences is retranslated on each update. The other modes
+// retranslate the whole text. One request in flight per phrase; when it
+// returns, the latest text is asked for at once; a failure is retried.
+function liveOpts(U, extra) {
+  // Text-only calls: never audio language ID (they carry no audio). The
+  // direction is the tapped side, else the phrase's locked direction.
+  return opts(Object.assign({ lid: "", force: U.forced || (U.dir ? U.dir.src : "") }, extra || {}));
+}
+function lockDirection(U, j) {
+  if (U.dir || !j.src) return;
+  if (j.confidence === null || j.confidence >= parseFloat(V.floor)) U.dir = { src: j.src, tgt: j.tgt };
+}
+function fixedRun(U) {                     // the leading run of translated sentences, in order
+  const out = [];
+  for (const c of U.caps) { if (c.tr === null || c.err) break; out.push(c); }
+  return out;
+}
+function liveUpdate(U, text) {
+  const mode = V.live_mode;
+  if (mode === "off" || mode === "sentences") return;
+  let src = text;
+  if (mode === "hybrid") {
+    const done = fixedRun(U).map((c) => c.src).join(" ").split(/\s+/).filter(Boolean).length;
+    src = text.split(/\s+/).filter(Boolean).slice(done).join(" ");
+  }
+  if (!src) { if (U.live && mode === "hybrid") { U.live = null; renderCaps(); } return; }
+  if (src === U.liveSrc || U.liveBusy) return;
+  U.liveBusy = true; U.liveSrc = src;
+  const gen = U.liveGen || 0;
+  fetch("/api/pre?" + liveOpts(U, { engine: "bergamot", prevoice: "" }), { method: "POST", body: JSON.stringify({ text: src }), headers: { "Content-Type": "application/json" } })
+    .then((r) => r.json().then((j) => { if (!r.ok) throw new Error(j.error); return j; }))
+    .then((j) => {
+      U.liveBusy = false;
+      if (E.U !== U) return;
+      lockDirection(U, j);
+      if ((U.liveGen || 0) === gen) {      // else stale: a sentence was fixed meanwhile
+        const prev = U.live;
+        U.live = { src, tr: j.translation, tgt: j.tgt, src_lang: j.src };
+        U.live.shown = prev ? commonWords(prev.tr, j.translation) : (mode === "stable" ? "" : j.translation);
+        if (mode === "stable" && prev && prev.shown && !U.live.shown) U.live.shown = prev.shown;   // never blank what was shown
+        renderCaps();
+      }
+      liveUpdate(U, U.text || "");          // catch up with text that arrived meanwhile
+    })
+    .catch(() => { U.liveBusy = false; U.liveSrc = null; });   // the next update retries this text
+}
+function commonWords(a, b) {
+  const x = a.split(/\s+/), y = b.split(/\s+/), out = [];
+  for (let i = 0; i < Math.min(x.length, y.length) && x[i] === y[i]; i++) out.push(x[i]);
+  return out.join(" ");
+}
+function renderCaps() {
+  const U = E.U, el = $("caps"); if (!U || !el) return;
+  const mode = V.live_mode, run = fixedRun(U);
+  let html = esc(run.map((c) => c.tr).join(" ")), tr = run.map((c) => c.tr).join(" ");
+  if (mode === "hybrid" && U.live) { html += ' <span class="tent">' + esc(U.live.tr) + "</span>"; tr += " " + U.live.tr; }
+  if (mode === "retranslate" && U.live) { html = esc(U.live.tr); tr = U.live.tr; }
+  if (mode === "stable" && U.live) { html = esc(U.live.shown); tr = U.live.shown; }
+  if (run.length < U.caps.length && !(mode === "hybrid" && U.live) && mode !== "retranslate" && mode !== "stable") html += ' <span class="pending">\u2026</span>';
+  el.innerHTML = mode !== "off" && html.trim() ? '<div class="live-tr">' + html + "</div>" : "";
+  // Flip view follows the translation in every mode ("off" included), in the
+  // phrase's locked direction when there is one.
+  const ref = U.dir ? { src_lang: U.dir.src, tgt: U.dir.tgt } : (U.live || run[run.length - 1]);
+  if (ref && ref.src_lang && tr.trim()) updateFlip({ src: ref.src_lang, tgt: ref.tgt, heard: U.text || "", translation: tr.trim() });
+}
+
+function baseSilence() {
+  let b = V.smart_on ? V.silence_smart : V.silence_only;
+  const p = learnedP80();
+  if (V.learn_on && p != null) b = Math.min(1500, Math.max(b, p + 150));
+  return b;
+}
+const STOPWORDS = (s) => String(s).toLowerCase().split(",").map((w) => w.trim()).filter(Boolean);
+function clue(text) {
+  const t = String(text || "").trim(); if (!t) return null;
+  const last = t.split(/\s+/).pop().toLowerCase().replace(/[^a-z\u00c0-\u024f']/g, "");
+  const words = STOPWORDS(V.words_en).concat(STOPWORDS(V.words_pt));
+  if (last && words.includes(last)) return "text clue: ends in \u201c" + last + "\u201d";
+  if (V.clue_punct && !/[.!?\u2026]["')\u201d]?$/.test(t)) return "text clue: no closing punctuation";
+  return null;
+}
+
+// Called on every silent frame and on each check result. Holds or ends.
+function decide() {
+  const U = E.U; if (!U) return;
+  const s = U.silenceMs;
+  if (V.mode === "manual" && V.end_on_tap && U.side) {     // option 2
+    if (s >= V.tap_cap) return end("safety cap " + V.tap_cap + " ms (no tap)");
+    return;
+  }
+  const base = baseSilence();
+  if (s < base) return;
+  const holds = [];
+  if (V.short_on && U.speechMs < V.short_ms) holds.push({ why: "short fragment: " + Math.round(U.speechMs) + " ms of speech (< " + V.short_ms + ")", add: V.short_add });
+  const c = V.clue_on ? clue(U.text) : null;
+  if (c) holds.push({ why: c, add: V.clue_hold });
+  const need = base + holds.reduce((a, x) => Math.max(a, x.add), 0);
+  if (V.smart_on) {                                       // option 3
+    if (s >= V.smart_giveup) return end("gave up waiting at " + V.smart_giveup + " ms" + (U.p != null ? " (smart " + U.p.toFixed(2) + ")" : ""));
+    if (!U.checking && (U.checkAt < 0 || s - U.checkAt >= V.smart_recheck)) { U.checkAt = s; poll(true); }
+    if (U.p != null && U.p >= V.smart_thr && s >= need) return end("smart " + U.p.toFixed(2) + " \u2265 " + V.smart_thr.toFixed(2) + " after " + Math.round(s) + " ms" + (holds.length ? " (held +" + (need - base) + ")" : ""));
+    hold(U.p == null ? "asking Smart Turn" : U.p >= V.smart_thr ? "Smart Turn " + U.p.toFixed(2) + ": finished" : "Smart Turn " + U.p.toFixed(2) + " < " + V.smart_thr.toFixed(2), holds, need);
+  } else {
+    if (V.clue_on && U.checkAt < 0 && !U.checking) { U.checkAt = s; poll(false); }
+    if (s >= need) return end("silence " + Math.round(s) + " ms" + (holds.length ? " (held +" + (need - base) + ")" : ""));
+    hold(null, holds, need);
+  }
+}
+function hold(smartWhy, holds, need) {
+  const U = E.U;
+  const why = [smartWhy].concat(holds.map((h) => h.why)).filter(Boolean);
+  const key = why.join("|");
+  U.holdNeed = need;
+  if (!U.holding || U.holdKey !== key) { U.holding = true; U.holdKey = key; U.holdWhy = why; setState("hold"); }
+}
+
+function end(why) {
+  const U = E.U; if (!U) return;
+  E.U = null;
+  const t = { tEnd: U.lastVoiceT, tCb: performance.now(), why, silenceMs: Math.round(U.silenceMs), smart: U.p, speechMs: Math.round(U.speechMs) };
+  const T = { U, t, ctrl: new AbortController(), phase: V.grace_on ? "grace" : "play", entries: [], text: null, done: false, dropped: false };
+  // On the queue: frees the recognizer and returns this part's words. It waits
+  // for nothing but this phrase's own uploads.
+  const fin = U.up.finish();
+  // Everything heard so far (earlier parts + this one). Never rejects, so a
+  // continuation always gets at least the earlier parts as its prefix.
+  T.heard = fin.then((f) => { T.part = f.part; }, () => {})
+    .then(() => U.prefixP).then((prefix) => { T.prefix = prefix; return joinWords(prefix, T.part || ""); });
+  E.T = T; E.resumeMs = 0;
+  if (U.side) disarm();
+  const forced = U.forced;
+  if (E.next !== "auto" && !U.side) setNext("auto");     // a "next phrase" choice applies once
+  setState(V.grace_on ? "grace" : "translating");
+  if (V.grace_on) T.timer = setTimeout(() => graceDone(T), V.grace_ms);
+  // Off the queue: translate and speak once the words are known.
+  T.heard.then((heard) => {
+    if (T.dropped || T.part === undefined) return;    // continued, or failed (reported by onError)
+    if (!heard) { if (E.T === T) { E.T = null; toast("Nothing recognized"); rearm(150); } return; }
+    return fetch("/api/turn?id=" + U.up.id + "&" + opts({ prefix: T.prefix, force: forced }), { method: "POST", signal: T.ctrl.signal })
+      .then((r) => readTurn(r, T));
+  }).catch((e) => { if (e.name !== "AbortError") failTurn(T, String(e)); });
+}
+
+// Option 6: the speaker went on inside the grace window. The pending turn is
+// dropped; its words (known once its finish returns) become the new phrase's
+// prefix. The new phrase's start queues behind that finish (section 14).
+function resume() {
+  const T = E.T; clearTimeout(T.timer);
+  T.dropped = true; E.T = null;
+  const gapMs = Math.round(performance.now() - T.t.tEnd);
+  learnPause(gapMs);
+  begin({ prefixP: T.heard, parts: T.U.parts + 1, gapMs, replaceCard: T.U.replaceCard, interrupted: T.U.interrupted });
+  T.ctrl.abort();                                       // a translation already under way is not wanted
+}
+function graceDone(T) {
+  if (E.T !== T || T.dropped) return;
+  T.phase = "play";
+  const es = T.entries || [];
+  if (es.length) { es.forEach((e) => showEntry(T, e)); if (T.done) { maybeRearm(); firstAudio().then(() => es.forEach((e) => chips(T, e))); } }
+  else setState("translating");
+}
+
+/* ---- the turn's NDJSON ----
+   One reply carries one turn, or two when the other person answered inside
+   the join window (section 15): each "text" line opens an entry with its own
+   card, audio and revision; audio of a later entry plays after the first. */
+async function readTurn(r, T) {
+  if (!r.ok) { const j = await r.json(); return failTurn(T, j.error || "request failed"); }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "", e = null;
+  T.entries = T.entries || [];
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let k;
+    while ((k = buf.indexOf("\n")) >= 0) {
+      const ev = JSON.parse(buf.slice(0, k)); buf = buf.slice(k + 1);
+      if (ev.type === "error") return failTurn(T, ev.error);
+      if (ev.type === "text") {
+        e = { ev, parts: [], buf: [], card: null, segs: null, revision: null, firstPcm: null };
+        T.entries.push(e); T.text = ev;
+        if (!T.t.tText) T.t.tText = performance.now();
+        if (T.dropped) { T.ctrl.abort(); return; }
+        if (T.phase === "play") showEntry(T, e);
+      }
+      if (ev.type === "revision") { e.revision = ev; if (e.card) showRevision(e); }
+      if (ev.type === "seg") {                 // option 1: the paragraph fills in sentence by sentence
+        e.segs = (e.segs || []).concat([ev]);
+        e.ev.translation = e.segs.map((x) => x.tr).join(" ");
+        if (e.card) e.card.querySelector(".said").textContent = e.ev.translation;
+        updateFlip(e.ev);
+      }
+      if (ev.type === "segdone") {
+        e.ev.translation = ev.translation; e.ev.timings = ev.timings;
+        E.history[E.history.length - 1] = { heard: e.ev.heard, translation: ev.translation };
+        if (e.card && V.refine === "show" && e.ev.engine === "bergamot") refine(e.ev, e.card);
+      }
+      if (ev.type === "pcm") {
+        if (T.dropped) return;
+        if (!T.t.tAudio1) T.t.tAudio1 = performance.now();
+        if (!e.firstPcm) e.firstPcm = ev;
+        e.parts.push(ev.b64);
+        if (e.card) enqueue(ev.b64); else e.buf.push(ev.b64);
+      }
+    }
+  }
+  T.done = true;
+  if (!T.dropped && T.phase === "play") { maybeRearm(); await firstAudio(); T.entries.forEach((x) => chips(T, x)); }
+}
+function firstAudio() { return new Promise((res) => { const tick = () => (P.firstT !== null || !P.srcs.length ? res() : setTimeout(tick, 10)); tick(); }); }
+function failTurn(T, msg) {
+  if (T.dropped) return;
+  if (E.T === T) E.T = null;
+  fail(msg, T.text ? T.text.heard : null);
+}
+
+function showEntry(T, e) {
+  if (e.card) return;
+  const ev = e.ev, first = T.entries[0] === e;
+  E.prev = ev.src; E.speakingTurn = T;
+  e.card = turnCard(ev, T, first); T.card = e.card;
+  e.card.parts = e.parts;            // grows as pieces arrive: Replay plays the whole
+  if (e.segs) { ev.translation = e.segs.map((x) => x.tr).join(" "); e.card.querySelector(".said").textContent = ev.translation; }
+  if (e.revision) showRevision(e);
+  updateFlip(ev);
+  E.history.push({ heard: ev.heard, translation: ev.translation }); E.history = E.history.slice(-4);
+  if (V.refine === "show" && ev.engine === "bergamot" && ev.translation) refine(ev, e.card);   // sentence mode refines at segdone
+  if (!P.srcs.length) { P.firstT = null; P.nextT = 0; E.speakStart = performance.now(); }   // a second entry queues behind the first
+  P.done = false; E.bargeMs = 0;
+  setState("speaking");
+  e.buf.forEach(enqueue); e.buf = [];
+}
+
+/* ---- playback: raw 24 kHz PCM pieces, back to back ---- */
+function b64buf(b64) { return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer; }
+function enqueue(b64) {
+  const ac = audioCtx(), i16 = new Int16Array(b64buf(b64));
+  const buf = ac.createBuffer(1, i16.length, 24000), ch = buf.getChannelData(0);
+  for (let i = 0; i < i16.length; i++) ch[i] = i16[i] / 32768;
+  const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination);
+  const at = Math.max(ac.currentTime + 0.02, P.nextT);
+  src.start(at); P.nextT = at + buf.duration; P.srcs.push(src);
+  if (P.firstT === null) P.firstT = performance.now() + (at - ac.currentTime) * 1000;
+  src.onended = () => { P.srcs = P.srcs.filter((x) => x !== src); maybeRearm(); };
+}
+function maybeRearm() {
+  const T = E.T;
+  if (T && !T.done) return;
+  if (!P.srcs.length) rearm(250);                      // a short tail so the room echo dies first
+}
+function stopPlayback() { P.srcs.forEach((s) => { s.onended = null; try { s.stop(); } catch (e) { /* already ended */ } }); P.srcs = []; P.nextT = 0; }
+function rearm(delay) {
+  clearTimeout(rearm.t);
+  rearm.t = setTimeout(() => {
+    if (P.srcs.length || (E.T && !E.T.done)) return;
+    E.T = null; E.speakingTurn = null;
+    setState(E.running ? (E.U ? "hearing" : "listening") : "idle");
+  }, delay);
+}
+function playAll(parts) { if (E.U || E.T) return toast("Busy: wait for the current phrase"); stopPlayback(); P.firstT = null; E.speakStart = performance.now(); setState("speaking"); parts.forEach(enqueue); }
+
+/* ---- option 7: barge-in ---- */
+function bargeCheck(prob, ms) {
+  if (performance.now() - E.speakStart < V.barge_ignore) { E.bargeMs = 0; return; }
+  if (prob >= V.barge_thr) { E.bargeMs += ms; if (E.bargeMs >= V.barge_min) bargeIn(prob); }
+  else E.bargeMs = Math.max(0, E.bargeMs - ms);
+}
+function bargeIn(prob) {
+  const T = E.speakingTurn;
+  const cutAt = ((performance.now() - (P.firstT || performance.now())) / 1000).toFixed(1);
+  stopPlayback();
+  if (E.T) { E.T.ctrl.abort(); E.T.dropped = true; E.T = null; }
+  E.speakingTurn = null; E.bargeMs = 0;
+  const info = { prob: prob.toFixed(2), cutAt };
+  if (T && T.card) { const tg = T.card.querySelector(".tags"); if (tg) tg.insertAdjacentHTML("beforeend", '<span class="tag cut">interrupted at ' + cutAt + " s</span>"); }
+  setState("interrupted");
+  setTimeout(() => {
+    if (V.barge_mode === "join" && T && T.text && mayJoin(T)) begin({ prefixP: Promise.resolve(T.text.heard), parts: 2, replaceCard: T.card, interrupted: info });
+    else begin({ interrupted: info });
+  }, 0);
+}
+
+/* ---- manual sides, next phrase ---- */
+function disarm() { E.armed = ""; renderControls(); }
+async function tapSide(lang) {
+  if (!E.running) { try { await startMic(); } catch (e) { return fail("microphone: " + e); } }
+  if (E.armed === lang) {
+    if (E.U) end("tap"); else disarm();
+    return;
+  }
+  if (E.U || E.T) return toast("Wait for the current phrase");
+  E.armed = lang; renderControls(); setState("listening");
+}
+function setNext(v) { E.next = v; renderControls(); }
+
+/* ====================== cards ====================== */
+function hm() { const d = new Date(); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+function turnCard(ev, T, first) {
+  const U = T ? T.U : null;
+  const replace = first !== false && U && U.replaceCard;
+  const el = replace || document.createElement("div");
+  el.className = "card" + (ev.tgt === "pt" ? " pt" : "");
+  const tags = [];
+  if (ev.split) tags.push('<span class="tag join">' + (ev.split === 1 ? "own turn" : "reply in the other language, not joined") + "</span>");
+  else if (U && U.parts > 1) tags.push('<span class="tag join">joined ' + U.parts + " parts</span>");
+  if (U && U.interrupted && !ev.split) tags.push('<span class="tag cut">started over the voice (' + U.interrupted.prob + ")</span>");
+  const heard = ev.prefix ? '<span class="part">' + esc(ev.prefix) + '</span><span class="joiner">' + (U && U.interrupted ? "cut in" : "+ " + (U ? U.gapMs : 0) + " ms") + '</span><span class="part">' + esc(ev.part) + "</span>" : esc(ev.heard);
+  el.innerHTML = '<div class="hd"><span class="dir"><b class="' + ev.src + '">' + ev.src.toUpperCase() + '</b> &rarr; <b class="' + ev.tgt + '">' + ev.tgt.toUpperCase() +
+    '</b></span><span class="tags">' + tags.join("") + '</span><span class="sp"></span><span>' + hm() + '</span><button class="mini" data-c="redo">Redo</button><button class="mini" data-c="replay">Replay</button></div>' +
+    '<div class="heard">' + heard + '</div><div class="said">' + esc(ev.translation) + '</div><div class="revised"></div><div class="refined"></div>' +
+    '<details class="why"><summary>' + esc(T ? T.t.why : "typed") + '</summary><div class="chips"></div></details>';
+  el.querySelector('[data-c="replay"]').onclick = () => playAll(el.parts || []);
+  el.querySelector('[data-c="redo"]').onclick = () => postText("/api/text", ev.heard, { force: other(ev.src), prev: "" }, el);
+  if (!replace) $("log").appendChild(el);
+  $("log").scrollTop = $("log").scrollHeight;
+  return el;
+}
+// Option 4: the whole paragraph translated at once; shown, spoken only on tap.
+function showRevision(e) {
+  const ev = e.ev, rv = e.revision, box = e.card.querySelector(".revised");
+  if (!box) return;
+  if (!rv.changed) { box.innerHTML = '<div class="reason">full-context check agrees (similarity ' + rv.ratio.toFixed(2) + ", " + rv.ms + " ms)</div>"; return; }
+  box.innerHTML = '<div class="better"><div class="lbl">Revised with the whole paragraph (similarity ' + rv.ratio.toFixed(2) + ")</div><div class=\"t\">" + esc(rv.full) +
+    '</div><button class="mini">Speak revised</button></div>';
+  box.querySelector("button").onclick = () => say(rv.full, { force: ev.tgt });
+  const tg = e.card.querySelector(".tags"); if (tg) tg.insertAdjacentHTML("beforeend", '<span class="tag join">revised</span>');
+  updateFlip(Object.assign({}, ev, { translation: rv.full }));
+}
+
+function chips(T, e) {
+  const el = e.card, ev = e.ev, t = T.t, tm = ev.timings, a0 = e.firstPcm || {};
+  if (!el) return;
+  if (e !== T.entries[0]) {               // a second entry: its own words, no end-of-speech timing
+    el.querySelector(".chips").innerHTML = '<span class="chip">language: ' + esc(ev.how) + "</span>";
+    el.querySelector("details.why summary").textContent = "the other person answered inside the join window";
+    return;
+  }
+  const c = (label, cls) => '<span class="chip ' + (cls || "") + '">' + esc(label) + "</span>";
+  const grade = (v) => (v <= 1000 ? "good" : v <= 2000 ? "key" : "slow");
+  let h = "", e2e = null;
+  if (t.tEnd && P.firstT) { e2e = Math.round(P.firstT - t.tEnd); h += c("first audio " + e2e + " ms after speech", grade(e2e)); E.e2e.push(e2e); stats(); }
+  h += c(t.why, "key");
+  if (t.tCb) h += c("end decided " + Math.round(t.tCb - t.tEnd) + " ms after speech");
+  if (V.grace_on && t.tCb) h += c("grace " + V.grace_ms + " ms", "join");
+  if (t.smart != null) h += c("smart " + t.smart.toFixed(2));
+  if (t.speechMs != null) h += c("speech " + t.speechMs + " ms");
+  if (tm.asr_wait_ms !== undefined) h += c("recognizer tail " + tm.asr_wait_ms + " ms");
+  if (tm.segments) h += c("prepared while speaking " + tm.segments_cached + "/" + tm.segments + " sentences", tm.segments_cached ? "good" : "");
+  if (!tm.segments) h += c(tm.mt_cached ? "translate cached" : "translate " + tm.mt_ms + " ms", tm.mt_cached ? "good" : "");
+  h += c(a0.cached ? "voice cached" : "voice first " + a0.tts_first_ms + " ms", a0.cached ? "good" : "");
+  h += c("language: " + ev.how);
+  el.querySelector(".chips").innerHTML = h;
+  if (e2e !== null) el.querySelector("details.why summary").textContent = t.why + " \u00b7 first audio " + (e2e / 1000).toFixed(2) + " s";
+}
+function stats() { const s = E.e2e.slice().sort((a, b) => a - b); $("divider").textContent = "Session \u00b7 median first audio " + s[Math.floor((s.length - 1) / 2)] + " ms after speech (n=" + s.length + ")"; }
+function fail(msg, heard) {
+  const el = document.createElement("div");
+  el.className = "card err";
+  el.innerHTML = '<div class="hd"><span class="tag bad">error</span><span class="sp"></span><span>' + hm() + "</span></div>" +
+    (heard ? '<div class="heard">' + esc(heard) + "</div>" : "") + '<div class="errmsg">' + esc(msg) + "</div>" +
+    (heard ? '<div class="acts"><button class="mini" data-c="retry">Retry</button></div>' : "");
+  if (heard) el.querySelector('[data-c="retry"]').onclick = () => postText("/api/text", heard, {});
+  $("log").appendChild(el); $("log").scrollTop = $("log").scrollHeight;
+  setState("error"); rearm(1200);
+}
+function refine(ev, el) {
+  const box = el.querySelector(".refined");
+  box.innerHTML = '<div class="reason">brain checking\u2026</div>';
+  fetch("/api/refine", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: ev.heard, src: ev.src, tgt: ev.tgt, quick: ev.translation, context: E.history.slice(0, -1) }) })
+    .then((r) => r.json().then((x) => ({ ok: r.ok, x })))
+    .then(({ ok, x }) => {
+      if (!ok) { box.innerHTML = '<div class="reason">brain correction failed: ' + esc(x.error) + "</div>"; return; }
+      if (x.wrong_language) { box.innerHTML = '<div class="reason">brain answered in ' + NAME[x.wrong_language] + "; ignored (" + x.ms + " ms)</div>"; return; }
+      if (!x.changed) { box.innerHTML = '<div class="reason">brain agrees (' + x.ms + " ms)</div>"; return; }
+      box.innerHTML = '<div class="better"><div class="lbl">Improved by the brain (' + x.ms + ' ms)</div><div class="t">' + esc(x.refined) + '</div><button class="mini">Say the improved one</button></div>';
+      box.querySelector("button").onclick = () => say(x.refined, { force: ev.tgt });
+      const tg = el.querySelector(".tags"); if (tg) tg.insertAdjacentHTML("beforeend", '<span class="tag brain">brain improved</span>');
+      updateFlip(Object.assign({}, ev, { translation: x.refined }));
+    })
+    .catch((e) => { box.innerHTML = '<div class="reason">brain correction failed: ' + esc(String(e)) + "</div>"; });
+}
+
+/* ---- typed text and speak-only (not part of turn-taking) ---- */
+function postText(path, text, extra, replaceCard) {
+  if (E.U || E.T) return toast("Wait for the current phrase");
+  audioCtx();
+  const T = { U: replaceCard ? { replaceCard, parts: 1 } : null, t: { why: path === "/api/say" ? "spoken" : "typed" }, ctrl: new AbortController(), phase: "play", buf: [], text: null, done: false, parts: [] };
+  E.T = T; setState("translating");
+  fetch(path + "?" + opts(extra || {}), { method: "POST", body: JSON.stringify({ text }), headers: { "Content-Type": "application/json" }, signal: T.ctrl.signal })
+    .then((r) => (path === "/api/say" ? readSay(r, T) : readTurn(r, T))).catch((e) => failTurn(T, String(e)));
+}
+async function readSay(r, T) {
+  if (!r.ok) { const j = await r.json(); return failTurn(T, j.error || "request failed"); }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let k;
+    while ((k = buf.indexOf("\n")) >= 0) {
+      const ev = JSON.parse(buf.slice(0, k)); buf = buf.slice(k + 1);
+      if (ev.type === "error") return failTurn(T, ev.error);
+      if (ev.type === "say") {
+        const el = document.createElement("div"); el.className = "card say";
+        el.innerHTML = '<div class="hd"><span class="tag">spoken &middot; ' + NAME[ev.lang] + " &middot; " + esc(ev.voice) + '</span><span class="sp"></span><span>' + hm() + '</span><button class="mini" data-c="replay">Replay</button></div><div class="said">' + esc(ev.said) + "</div>";
+        el.querySelector('[data-c="replay"]').onclick = () => playAll(el.parts || []);
+        $("log").appendChild(el); $("log").scrollTop = $("log").scrollHeight; T.card = el; el.parts = T.parts;
+        P.firstT = null; P.nextT = 0; E.speakStart = performance.now(); setState("speaking");
+      }
+      if (ev.type === "pcm") { T.parts.push(ev.b64); enqueue(ev.b64); }
+    }
+  }
+  T.done = true; maybeRearm();
+}
+function say(text, extra) { postText("/api/say", text, extra); }
+
+/* ---- flip view ---- */
+let FLIP = null;
+function updateFlip(ev) {
+  FLIP = ev;
+  const en = ev.src === "en" ? ev.heard : ev.translation, pt = ev.src === "pt" ? ev.heard : ev.translation;
+  const across = V.across, mine = other(across);
+  $("flipTopLang").textContent = NAME[across]; $("flipTop").textContent = across === "en" ? en : pt;
+  $("flipBotLang").textContent = NAME[mine]; $("flipBot").textContent = mine === "en" ? en : pt;
+}
+
+/* ====================== live state dock ====================== */
+function setState(s) { E.state = s; renderDock(); }
+function waveHtml() { let h = ""; for (let i = 0; i < 28; i++) h += '<i style="animation-delay:-' + ((i * 137) % 900) + 'ms;animation-duration:' + (700 + ((i * 53) % 500)) + 'ms"></i>'; return '<div class="wave">' + h + "</div>"; }
+function marks(max, list) { return list.map((m) => '<i class="mk ' + (m.c || "") + '" style="left:' + Math.min(100, (m.at / max) * 100) + '%"></i>').join(""); }
+function renderDock() {
+  const live = $("live"), U = E.U, s = E.state;
+  const C = { idle: "var(--faint)", listening: "var(--ok)", hearing: "var(--accent)", hold: "var(--warn)", grace: "var(--grace)", translating: "var(--en)", speaking: "var(--en)", interrupted: "var(--orange)", error: "var(--bad)" };
+  live.style.setProperty("--c", C[s]);
+  live.classList.toggle("hold", s === "hold");
+  const head = (label, tag) => '<div class="lh"><span class="led"></span><span class="ll">' + label + '</span><span class="lt" id="liveTag">' + (tag || "") + "</span></div>";
+  let h = "";
+  if (s === "idle") h = head("Paused", "mic off") + '<div class="reason">Tap Start to listen' + (V.mode === "manual" ? ", or tap a side." : ".") + "</div>";
+  if (s === "listening") h = head("Listening", V.mode === "hands" ? "EN / PT auto" : E.armed ? NAME[E.armed] : "tap a side") +
+    '<div class="reason">' + (V.mode === "hands" ? "Speak in English or Portugu\u00eas." : E.armed ? "Talk, then tap " + NAME[E.armed] + " again" + (V.end_on_tap ? " (pauses never end it)." : ".") : "Tap your side, then talk.") + "</div>";
+  if (s === "hearing") h = head("Hearing", "") + '<div class="caps" id="caps"></div><div class="partial" id="partial"></div><div class="viz">' + waveHtml() + "</div>" +
+    '<div class="reason">' + (U && U.side && V.end_on_tap ? "Ends on your tap. Safety cap " + V.tap_cap + " ms of silence." : "Ends when you pause.") + (U && U.parts > 1 ? ' <span class="rchip">continuing: part ' + U.parts + "</span>" : "") + "</div>";
+  if (s === "hold" && U) {
+    const max = V.smart_on ? Math.max(V.smart_giveup, U.holdNeed) : U.holdNeed, base = baseSilence();
+    const mk = [{ at: base, c: "cand" }];
+    if (V.smart_on) { for (let t = base + V.smart_recheck; t < V.smart_giveup; t += V.smart_recheck) mk.push({ at: t }); mk.push({ at: V.smart_giveup, c: "end" }); }
+    if (U.holdNeed > base) mk.push({ at: U.holdNeed, c: "end" });
+    h = head("Pause \u2014 may continue", "") + '<div class="caps" id="caps"></div><div class="partial" id="partial"></div>' +
+      (V.smart_on && U.p != null ? '<div class="gauge"><span>Smart Turn</span><span class="g"><i style="width:' + Math.round(U.p * 100) + '%"></i><b style="left:' + Math.round(V.smart_thr * 100) + '%"></b></span><span>' + U.p.toFixed(2) + "</span></div>" : "") +
+      (V.show_reason ? '<div class="reason">' + U.holdWhy.map((w) => '<span class="rchip">' + esc(w) + "</span>").join("") + "</div>" : "") +
+      '<div class="viz"><div class="bar"><div class="fill" id="barFill"></div>' + marks(max, mk) + '</div><div class="barfoot"><span id="barTxt"></span><span>' + (V.smart_on ? "gives up at " + V.smart_giveup + " ms" : "ends at " + U.holdNeed + " ms") + "</span></div></div>";
+    live.dataset.max = max;
+  }
+  if (s === "grace") h = head("Preparing the translation", "mic still open") + '<div class="partial ghost" id="partial"></div>' +
+    '<div class="viz ringrow"><div class="ring" id="ring"><span id="ringTxt"></span></div><span class="reason">Keep talking and it is added to this phrase.</span></div>';
+  if (s === "translating") h = head("Translating", V.engine + (V.grace_on ? " / mic open" : "")) + '<div class="viz"><div class="spin"></div></div><div class="reason">' + (V.grace_on ? "" : "Mic is paused until the translation has been spoken.") + "</div>";
+  if (s === "speaking") { const T = E.speakingTurn; h = head("Speaking", T && T.text ? NAME[T.text.tgt] + " voice" : "") + (T && T.text ? '<div class="partial ghost">' + esc(T.text.translation) + "</div>" : "") +
+    '<div class="reason">' + (V.barge_on ? "Barge-in on: talk over it to interrupt (\u2265 " + V.barge_thr.toFixed(2) + " for " + V.barge_min + " ms, after the first " + V.barge_ignore + " ms)." : "Mic is muted while speaking (barge-in off).") + "</div>"; }
+  if (s === "interrupted") h = head("Interrupted", "") + '<div class="reason">' + (V.barge_mode === "join" ? "Playback stopped. Your speech is joined to the previous phrase and translated again." : "Playback stopped. Your new phrase is translated on its own.") + "</div>";
+  if (s === "error") h = head("Error", "") + '<div class="reason">See the last card. Listening resumes by itself.</div>';
+  live.innerHTML = h;
+  updatePartial(); renderCaps(); tick();
+}
+function updatePartial() {
+  const el = $("partial"); if (!el) return;
+  const U = E.U, T = E.T;
+  if (U) { el.innerHTML = esc(U.text || "") + (E.state === "hearing" ? '<span class="caret"></span>' : "\u2026"); return; }
+  if (T && T.U) el.textContent = T.U.text || "";
+}
+function tick() {
+  const U = E.U;
+  if (E.state === "hold" && U) {
+    const max = Number($("live").dataset.max) || 1, f = $("barFill");
+    if (f) f.style.width = Math.min(100, (U.silenceMs / max) * 100) + "%";
+    const x = $("barTxt"); if (x) x.textContent = "silence " + Math.round(U.silenceMs) + " ms";
+    const lt = $("liveTag"); if (lt) lt.textContent = "silence " + Math.round(U.silenceMs) + " ms";
+  }
+  if (E.state === "hearing" && U) { const lt = $("liveTag"); if (lt) lt.textContent = "speech " + (U.speechMs / 1000).toFixed(1) + " s"; }
+  if (E.state === "grace" && E.T && E.T.timer) {
+    const left = Math.max(0, V.grace_ms - (performance.now() - E.T.t.tCb));
+    const r = $("ring"); if (r) r.style.setProperty("--p", (left / V.grace_ms) * 100);
+    const x = $("ringTxt"); if (x) x.textContent = Math.round(left);
+  }
+  $("lvl").style.width = Math.round(Math.min(1, E.lastProb) * 100) + "%";
+}
+setInterval(tick, 80);
+
+/* ====================== controls ====================== */
+function renderControls() {
+  const c = $("controls");
+  if (V.mode === "hands") {
+    c.innerHTML = '<button class="mic' + (E.running ? "" : " off") + '" id="micBtn">' + (E.running ? "Stop" : "Start") + "</button>" +
+      '<div class="ctl"><span class="cap">Next phrase is<button class="link" data-mode="manual">Use manual sides</button></span><div class="seg">' +
+      [["auto", "Auto"], ["en", "English"], ["pt", "Portugu\u00eas"]].map((o) => '<button data-next="' + o[0] + '" class="' + (E.next === o[0] ? "on" : "") + '">' + o[1] + "</button>").join("") + "</div></div>";
+  } else {
+    const sd = (side, name, hint) => '<button class="side ' + side + (E.armed === side ? " armed" : "") + '" data-side="' + side + '">' + name + "<small>" + (E.armed === side ? "tap to finish" : hint) + "</small></button>";
+    c.innerHTML = '<div class="sides">' + sd("en", "English speaker", "tap, then talk") + sd("pt", "Fala em portugu\u00eas", "toque, depois fale") + "</div>" +
+      '<div style="display:flex;justify-content:space-between"><button class="link" id="micBtn">' + (E.running ? "Stop the mic" : "") + '</button><button class="link" data-mode="hands">Back to hands-free</button></div>';
+  }
+}
+$("controls").addEventListener("click", (e) => {
+  const t = e.target;
+  if (t.closest("#micBtn")) { if (E.running) stopMic(); else startMic().catch((er) => fail("microphone: " + er)); renderControls(); return; }
+  const md = t.closest("[data-mode]"); if (md) { setV("mode", md.dataset.mode); setState(E.running ? "listening" : "idle"); return; }
+  const nx = t.closest("[data-next]"); if (nx) { setNext(nx.dataset.next); return; }
+  const sd = t.closest("[data-side]"); if (sd) tapSide(sd.dataset.side);
+});
+const showView = (v) => document.body.classList.toggle("show-settings", v === "set");
+$("gearBtn").onclick = () => showView("set"); $("doneBtn").onclick = () => showView("conv");
+$("typeBtn").onclick = () => { document.body.classList.toggle("show-typed"); $("text").focus(); };
+$("send").onclick = () => { const t = $("text").value.trim(); if (t) { $("text").value = ""; postText("/api/text", t, { force: E.next !== "auto" ? E.next : "" }); } };
+$("say").onclick = () => { const t = $("text").value.trim(); if (t) { $("text").value = ""; say(t, { force: E.next !== "auto" ? E.next : "" }); } };
+$("text").addEventListener("keydown", (e) => { if (e.key === "Enter") $("send").click(); });
+$("flipBtn").onclick = () => { if (FLIP) updateFlip(FLIP); $("flip").classList.add("on"); };
+$("flipClose").onclick = () => $("flip").classList.remove("on");
+function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2200); }
+
+/* ====================== init ====================== */
+fetch("/api/voices").then((r) => r.json()).then((j) => {
+  for (const lang of ["en", "pt"]) VOICE_OPTS[lang] = j.voices[lang].map((v) => [v, v.slice(3).replace(/_/g, " ")]);
+  ["voice_en", "voice_pt"].forEach((k) => { if (!j.voices[k.slice(6)].includes(V[k])) { toastLater("Saved voice " + V[k] + " no longer exists; using the default"); V[k] = DEFAULTS[k]; } });
+}).catch((e) => toastLater("voices: " + e)).then(() => { buildSettings(); sync(); setState("idle"); });
+(function pollLid() {
+  fetch("/api/status").then((r) => r.json()).then((j) => { LID_STATE = j.lid; sync(); if (j.lid === "loading") setTimeout(pollLid, 3000); })
+    .catch(() => setTimeout(pollLid, 5000));
+})();
+</script>
+</body>
+</html>

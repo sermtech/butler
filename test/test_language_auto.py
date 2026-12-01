@@ -290,21 +290,24 @@ def test_every_translated_line_is_still_a_line_something_says():
     """
     from daemon import hub as hub_mod
     from daemon.adapters.brain_endpoint import EndpointConverse
-    from daemon.adapters.brain_harness import HarnessConverse
+    from daemon.adapters.brain_harness import (FOLDER_MISSING,
+                                               MODEL_SERVER_SILENT,
+                                               HarnessConverse)
 
     live = {
         hub_mod.Hub.ASR_FAILED, hub_mod.Hub.NEW_CONVERSATION,
-        hub_mod.Hub.WORKING_IN,
+        hub_mod.Hub.WORKING_IN, hub_mod.Hub.TRANSLATE_FAILED,
         HarnessConverse.NARRATION, HarnessConverse.FAILED,
         HarnessConverse.NOTHING_CAME_BACK,
         EndpointConverse.OUT_OF_ROOM, EndpointConverse.NOTHING_CAME_BACK,
+        FOLDER_MISSING, MODEL_SERVER_SILENT,
     }
     orphans = sorted(set(dialogue.LINES) - live)
     assert orphans == [], (
         f"{orphans} are translated and nothing says them any more; a reworded "
         f"line takes its translation with it")
-    assert len(dialogue.LINES) == 8, (
-        f"the eight fixed lines are {len(dialogue.LINES)}; a new one needs a "
+    assert len(dialogue.LINES) == 11, (
+        f"the eleven fixed lines are {len(dialogue.LINES)}; a new one needs a "
         f"translation or a written reason for staying English")
 
 

@@ -361,6 +361,23 @@ def attached_note(ctx) -> str:
     return ATTACHED_HEADING + "\n\n" + "\n\n".join(lines)
 
 
+def shared_folder_note(others: int) -> str:
+    """The line a harness child is told when `others` OTHER agents are
+    mid-turn in its folder (docs/parallel-same-project.md PS-6, AC-574).
+
+    It informs and does not lock: the folder, git index and checkout are
+    shared, and one agent's `git checkout` once wiped a sibling's edits.
+    Empty when nobody else is working there, so an ordinary turn's prompt is
+    byte-identical to the one built before this existed.
+    """
+    if others <= 0:
+        return ""
+    who = "1 other agent is" if others == 1 else f"{others} other agents are"
+    return (f"Note: {who} working in this same folder right now. Do not run "
+            f"git checkout, reset, stash or clean, and avoid editing files "
+            f"another agent may be editing.")
+
+
 # --------------------------------------------------------------------------- #
 # What language this turn is in (AC-207, AC-209, AC-210, docs/language-auto.md)
 # --------------------------------------------------------------------------- #
@@ -505,11 +522,25 @@ LINES: dict[str, dict[str, str]] = {
     "Starting a new conversation.": {
         "pt": "Come\u00e7ando uma nova conversa.",
     },
+    # The live translator's engine failure (docs/live-translator.md 18.6.6,
+    # AC-837), said in the language the speaker used.
+    "I could not translate that.": {
+        "pt": "N\u00e3o consegui traduzir isso.",
+    },
     # The one line with a placeholder. A translation that dropped `{name}`
     # would raise at `.format` inside a turn, so `test_fixed_lines.py` pins
     # that every translation carries the same fields its English does.
     "Working in {name}.": {
         "pt": "Trabalhando em {name}.",
+    },
+    # D-43: the two causes a harness turn names instead of FAILED.
+    "I cannot reach the folder {name}. Is its drive connected?": {
+        "pt": "N\u00e3o consigo acessar a pasta {name}. "
+              "O disco est\u00e1 conectado?",
+    },
+    "The model server {provider} is not answering.": {
+        "pt": "O servidor de modelos {provider} "
+              "n\u00e3o est\u00e1 respondendo.",
     },
 }
 

@@ -4,13 +4,14 @@
 
 - The working speech engines inherited from the unified-stt spike: the
   transcribe.cpp streaming wrapper, the Smart Turn child-process wrapper, the
-  model catalogue, and the Kokoro node sidecar.
+  model catalogue, and the Kokoro node sidecar; plus the translator's
+  Bergamot node child, ported from the translator spike.
 - Kept as a unit so the boundary between "what we inherited" and "what Butler
   wrote" stays visible.
 
 ## Ownership
 
-- Governs: `daemon/engines/` including `tts/` and `whatsapp/`.
+- Governs: `daemon/engines/` including `tts/`, `whatsapp/` and `bergamot/`.
 - Parent owns: the ports these are wrapped by, and everything in `adapters/`.
 
 ## Local Contracts
@@ -118,6 +119,22 @@
 - `/guest-reply` re-checks `isGuestChat` against the LIVE config, requires the "Butler: " prefix,
   and audits `guest: true`.
 
+### Bergamot translator child (`bergamot/`)
+
+- `serve.mjs` is the live translator's engine (`docs/live-translator.md`
+  18.6.5), ported from `test/manual/spike_translator_bergamot.mjs --serve`
+  with no bake code. Its JSON-lines protocol is in its header and spoken by
+  `daemon/translator.py` `Engine`; change both together. stdout carries
+  protocol lines ONLY (the worker's console is piped to stderr).
+- It takes `--models <dir>` and nothing else; the engine and models are NOT
+  in git: `scripts/fetch-bergamot.py` writes `models/bergamot/` (and the
+  unpatched device-mode copy in `web/vendor/bergamot/`), every file pinned by
+  sha256. The ONE Node patch to the npm worker (`readFile(url.pathname)` ->
+  `fileURLToPath(url)`) is applied by that script, never by hand.
+- Gated by `test/test_translator_engine.py` (fake serve script for the
+  failure rules; the real child in its `slow` test, which skips loudly
+  without node or the fetched files).
+
 ## Work Guidance
 
 Changes here should be rare. When the port needs something this code does not
@@ -130,6 +147,8 @@ inherited boundary visible and the upstream diff small.
 .venv\Scripts\python.exe -X utf8 -m pytest test\conformance\ -q
 node test\bench_tts.mjs
 .venv\Scripts\python.exe -X utf8 -m pytest test\test_whatsapp_node.py -q
+node --check daemon\engines\bergamot\serve.mjs
+.venv\Scripts\python.exe -X utf8 -m pytest test\test_translator_engine.py -q
 ```
 
 ## Child DOX Index

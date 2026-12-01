@@ -59,6 +59,7 @@ from daemon.adapters import notify_telegram  # noqa: E402
 from daemon import phonelink as phonelink_mod  # noqa: E402
 from daemon import access as access_mod  # noqa: E402
 from daemon import terminals as terminals_mod  # noqa: E402
+from daemon import translator as translator_mod  # noqa: E402
 from daemon import ports                   # noqa: E402
 from daemon.adapters import asr_fake, brain_fake, tts_fake  # noqa: E402,F401
 from daemon.adapters.endpointer_smartturn import (  # noqa: E402
@@ -702,6 +703,34 @@ def spawn_terminal(cwd: str, agent: str = shortcuts_mod.DEFAULT_AGENT) -> None:
     subprocess.Popen(argv)
 
 
+#: The program that shows a folder on THIS machine. The page reads it from
+#: `GET /api/shortcuts` (`folder_app`) so it names no operating system (OF-5).
+FOLDER_APP = "Explorer" if os.name == "nt" else "Finder"
+
+
+def open_folder(path: str) -> None:
+    """Show `path` in Explorer (Windows) or Finder (macOS) on the DAEMON's
+    screen (docs/open-folder.md OF-3, AC-870).
+
+    **`os.startfile`, not `explorer.exe`**, on Windows: it is ShellExecute and
+    raises `OSError` on failure, where `explorer.exe` exits 1 even when it
+    worked, so its exit code cannot say whether a window opened. On macOS
+    `open` is run with a 10 s timeout and its exit code is read; a nonzero
+    exit raises `OSError` naming stderr. `subprocess.TimeoutExpired` is left
+    to the caller (the route answers 502).
+
+    **No `childproc.assign`, deliberately** (OF-3), for `spawn_terminal`'s
+    reason: the window belongs to the owner's desktop, not to this daemon.
+    """
+    if os.name == "nt":
+        os.startfile(path)
+        return
+    done = subprocess.run(["open", path], capture_output=True, timeout=10)
+    if done.returncode != 0:
+        raise OSError(f"open exited {done.returncode}: "
+                      f"{done.stderr.decode('utf-8', 'replace').strip()}")
+
+
 async def post_terminal(hub, request) -> web.Response:
     """Open a coding agent in a terminal (AC-136, AC-141, AC-120).
 
@@ -781,7 +810,7 @@ async def post_terminal(hub, request) -> web.Response:
 # --------------------------------------------------------------------------- #
 def _annotate_busy(hub, rows: list[dict]) -> None:
     """Mark each project row `busy` -- a BUSY child (a turn in flight) holds
-    its one granted slot in that project RIGHT NOW (docs/filing-and-pacing.md
+    a granted slot in that project RIGHT NOW (docs/filing-and-pacing.md
     1.7, phase 5 step 1: "the page must know a collision is coming before it
     commits").
 
@@ -798,12 +827,22 @@ def _annotate_busy(hub, rows: list[dict]) -> None:
     host (endpoint mode, or a test `Hub` with no session store) has no
     children to be busy, so every row reads `False` -- honest, since nothing
     here could ever collide.
+
+    AND HOW FULL IT IS (docs/parallel-same-project.md AC-566): `running`
+    counts the busy children, `limit` is `project_agent_limit` read live,
+    and `full` is the one thing the page's new-chat gate decides from
+    (AC-565) -- an idle held child is not counted, because a new chat evicts
+    it (D1=A) rather than being refused. With no host, `limit` is None.
     """
     host = getattr(hub.session_brain(), "host", None)
+    limit = host.project_limit() if host is not None else None
     for row in rows:
-        row["busy"] = bool(
-            host is not None
-            and host.busy_children_for_project(row["path"]))
+        running = (len(host.busy_children_for_project(row["path"]))
+                   if host is not None else 0)
+        row["busy"] = running > 0
+        row["running"] = running
+        row["limit"] = limit
+        row["full"] = limit is not None and running >= limit
 
 
 
@@ -846,6 +885,7 @@ async def get_shortcuts(hub, _request) -> web.Response:
     for row in payload["rows"]:
         row["chats"] = counts.get(row["id"], 0)
     _annotate_busy(hub, payload["rows"])
+    payload["folder_app"] = FOLDER_APP     # OF-5, AC-874
     return web.json_response(payload)
 
 
@@ -959,6 +999,9 @@ async def post_shortcuts(hub, request) -> web.Response:
         return web.json_response({"error": str(e)}, status=400)
     payload = hub.shortcuts.public()
     _annotate_busy(hub, payload["rows"])
+    # The page replaces its whole state with this answer (`paintShortcuts`), so
+    # an answer without the word would lose "Open in <app>" after any save.
+    payload["folder_app"] = FOLDER_APP     # OF-5, AC-874
     return web.json_response(payload)
 
 
@@ -1379,45 +1422,24 @@ async def delete_shortcut(hub, request) -> web.Response:
         return web.json_response({"error": str(e)}, status=400)
     except KeyError as e:
         return web.json_response({"error": str(e)}, status=404)
-    return web.json_response(hub.shortcuts.public())
+    return web.json_response(
+        {**hub.shortcuts.public(), "folder_app": FOLDER_APP})   # OF-5
 
 
-async def post_project_stop(hub, request) -> web.Response:
-    """Stop whichever conversation(s) hold a BUSY slot in one project, on an
-    EXPLICIT confirmed gesture and on NO OTHER PATH
-    (docs/filing-and-pacing.md 1.7, phase 5 steps 2-4; round 3/4's ruling:
-    "Starting a new chat on this project will STOP the current running
-    agent... if i decline, the whole gesture is cancelled").
+async def post_project_open(hub, request) -> web.Response:
+    """Show one project's folder in Explorer or Finder on THE DAEMON'S screen
+    (docs/open-folder.md OF-2, AC-870..AC-872).
 
-    **THE ONE PLACE A ROUTE EVER CALLS `hub.stop_conversation`.** The
-    ordinary turn path (`_Host.plan()` -> `_enforce_project_limit`) still
-    raises `CapReached` on every BUSY collision exactly as it did before
-    `0a9fd9a` wired the capability in at all -- `_enforce_project_limit`
-    never calls `stop_for`, and nothing here changes that. So an ordinary
-    message, however it is worded and however many times it collides, can
-    never reach the stopping behaviour: it has to name a PROJECT ROW on
-    THIS route, which on the page is the confirm dialog's own "yes" button
-    and nothing else. A separate route is the whole of how the two are told
-    apart -- there is no flag on the turn path that could accidentally turn
-    a refusal into a stop.
+    **The request names a project ROW, never a path**: the folder is the
+    row's own `path`, so nothing on the wire can open a folder the owner did
+    not add. The route is owner-only (`access.OWNER_ONLY`, OF-4, AC-873): a
+    window appearing on the owner's screen is not for a paired device.
 
-    This route only ever STOPS; it never files or creates a chat. Declining
-    the confirm means this is never called at all, so "no route is called;
-    no chat is created; nothing is stopped" (round 4) holds by construction
-    -- there is no branch here for a decline to take.
-
-    Finds the busy chat ids the SAME way the confirm dialog's own read did
-    (`_Host.busy_children_for_project`, D-18) rather than trusting
-    whatever the page believed when it last asked -- a chat that finished
-    on its own between that read and the click (TOCTOU) is not an error:
-    `Hub.stop_conversation`'s `LookupError` for "nothing to stop" is
-    swallowed here, because the goal state ("nothing busy left in this
-    project") already holds either way.
-
-    400 for a project id no row has -- the page listed these rows itself,
-    so an id it does not recognise means the two disagree about what exists.
-    Answers
-    `{"stopped": [chat ids actually stopped]}`, possibly empty.
+    404 for an unknown id and 400 when the row's folder is gone, with the
+    opener NEVER called for either (AC-871). 502 `{"error"}` when the opener
+    raises `OSError` or times out (AC-872). 200 `{"opened", "app"}`
+    otherwise. The opener is looked up here at call time so a test can swap
+    `open_folder`, and it runs off the event loop (`asyncio.to_thread`).
     """
     if hub.shortcuts is None:
         return web.json_response(
@@ -1426,20 +1448,17 @@ async def post_project_stop(hub, request) -> web.Response:
     row = next((r for r in hub.shortcuts.all() if r.id == pid), None)
     if row is None:
         return web.json_response(
-            {"error": f"no project with id {pid!r}"}, status=400)
-    host = getattr(hub.session_brain(), "host", None)
-    busy = host.busy_children_for_project(row.path) if host is not None else []
-    stopped: list[str] = []
-    for chat_id in busy:
-        try:
-            await hub.stop_conversation(chat_id)
-        except LookupError:
-            # Already gone by the time we got here -- the goal state holds
-            # either way, so this is not a failure the caller needs to hear
-            # about (see docstring's TOCTOU paragraph).
-            continue
-        stopped.append(chat_id)
-    return web.json_response({"stopped": stopped})
+            {"error": f"no project with id {pid!r}"}, status=404)
+    # Off the loop: a folder on a network drive can take seconds to answer.
+    if not await asyncio.to_thread(Path(row.path).is_dir):
+        return web.json_response(
+            {"error": f"{row.path} is not a folder"}, status=400)
+    try:
+        await asyncio.to_thread(open_folder, row.path)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return web.json_response(
+            {"error": f"could not open {row.path}: {e}"}, status=502)
+    return web.json_response({"opened": row.path, "app": FOLDER_APP})
 
 
 async def get_project_files(hub, request, *, preview: bool) -> web.Response:
@@ -1921,6 +1940,30 @@ def _refused_agent(settings, agent: str) -> web.Response | None:
     return None
 
 
+def _refused_kind(hub, kind: str, agent: str) -> web.Response | None:
+    """Why a birth of this `kind` is refused, or None (docs/live-translator.md
+    18.6.3). 400 for a kind that does not exist or one named with an agent;
+    409 for the translator switched off (AC-824) or a STATIC problem of the
+    loaded engines (`Settings.translator_problem`). The translation engine's
+    state is NOT read (finding 1): a failed engine shows in the session and
+    never refuses a birth."""
+    if kind != chats_mod.TRANSLATOR_ORIGIN:
+        return web.json_response({"error": f"unknown chat kind {kind!r}"},
+                                 status=400)
+    if agent:
+        return web.json_response(
+            {"error": "a translator chat has no agent; send kind or agent, "
+                      "not both"}, status=400)
+    if not hub.settings.get("translator_enabled"):
+        return web.json_response({"error": TRANSLATOR_OFF}, status=409)
+    problem = hub.settings.translator_problem(
+        hub.asr.info.get("languages") or [],
+        ports.voice_languages(hub.tts.info))
+    if problem:
+        return web.json_response({"error": problem}, status=409)
+    return None
+
+
 def default_model(settings, agent: str) -> str:
     """What a chat with no model of its own runs on, when Butler can name it
     (CM-8): the `harness_model` setting for the setting's agent; "" for any
@@ -2193,6 +2236,24 @@ CHATS_LISTED = 200
 # from a daemon whose record is empty.
 NO_CONVERSATION = ("this daemon is not running a harness, so it holds no "
                    "conversation")
+
+# The translator (docs/live-translator.md 18.6.3, 18.6.5, 18.6.7). The engine
+# files live here, not in git (`scripts/fetch-bergamot.py`); the desk
+# engine and the model route read the SAME folder.
+BERGAMOT_MODELS = translator_mod.MODELS_DIR
+#: The model route's CLOSED table: (pair, part) -> the file under
+#: `BERGAMOT_MODELS`. Nothing else is served, and no caller string is ever
+#: joined onto a path.
+TRANSLATOR_MODEL_FILES = {
+    ("en-pt", "model"): "en-pt/model.enpt.intgemm.alphas.bin",
+    ("en-pt", "lex"): "en-pt/lex.50.50.enpt.s2t.bin",
+    ("en-pt", "vocab"): "en-pt/vocab.enpt.spm",
+    ("pt-en", "model"): "pt-en/model.pten.intgemm.alphas.bin",
+    ("pt-en", "lex"): "pt-en/lex.50.50.pten.s2t.bin",
+    ("pt-en", "vocab"): "pt-en/vocab.pten.spm",
+}
+#: AC-824: a translator birth while the switch is off.
+TRANSLATOR_OFF = "The translator is off. Turn it on in Settings, Translator."
 
 
 def _dir_name(path: str) -> str:
@@ -2657,7 +2718,9 @@ def build_hub(cfg: dict) -> hub_mod.Hub:
             # the slot (docs/filing-and-pacing.md 1.6). Two more callables,
             # for `cap_for`'s own reason.
             project_limit_for=lambda: prefs["project_agent_limit"],
-            project_grace_for=lambda: prefs["project_idle_grace_minutes"])
+            project_grace_for=lambda: prefs["project_idle_grace_minutes"],
+            # The model-server preflight reads this file per turn (D-43).
+            pi_registry=PI_REGISTRY)
     brain = ports.build(ports.BRAINS, brain_name, **brain_kwargs)
 
     # The model the ADAPTER was just built with, so the two agree: the
@@ -2676,6 +2739,20 @@ def build_hub(cfg: dict) -> hub_mod.Hub:
                       attachments=attach_mod.AttachmentStore(
                           where.attachments))
     hub.artifacts = shown
+    # The translator (docs/live-translator.md 18.6.1, 18.6.3, 18.6.5). The
+    # static problem reads the LOADED engines through the hub, the one place
+    # the birth route reads them too; memory search reads the live
+    # `translator_memory` on every call. ONE engine: its translate is the
+    # hub's one async callable (no seventh port), attached by the startup
+    # path and stopped by `_restart_cleanup`; every state move is broadcast
+    # to the pages as the `translator` frame.
+    prefs.languages_in_use = lambda: (hub.asr.info.get("languages") or [],
+                                      ports.voice_languages(hub.tts.info))
+    memory.translator_memory = lambda: bool(prefs.get("translator_memory"))
+    engine = translator_mod.Engine(models_dir=BERGAMOT_MODELS,
+                                   on_state=hub.translator_state_changed)
+    hub.translator_engine = engine
+    hub.translate = engine.translate
     # The spoken model choice (docs/chat-model.md CM-10) uses the routes' own
     # rules; hub.py cannot import this module, so they are handed over.
     hub.chat_models = hub_mod.ChatModels(
@@ -2812,8 +2889,13 @@ async def warmup(hub: hub_mod.Hub) -> None:
     # Loud and never fatal: with no detector every turn falls back to the
     # conversation's current language, which is a worse answer rather than a
     # dead microphone (D-1).
+    # The translator's detector is a SECOND identifier, over its own pair
+    # whatever the voices are (`translator.decide`, docs/live-translator.md
+    # 18.6.5): about 430 ms on the loop at the first phrase otherwise
+    # [REVIEW, finding 4].
     try:
         dialogue.warm_detector(ports.voice_languages(hub.tts.info))
+        dialogue.warm_detector(translator_mod.LANGS)
     except Exception as e:                            # noqa: BLE001
         print(f"[butler] WARNING: the language detector would not load "
               f"({e!r}); automatic language will keep whatever language each "
@@ -2931,6 +3013,16 @@ async def _restart_cleanup(hub) -> None:
         except Exception as e:                        # noqa: BLE001
             print(f"[butler] restart: whatsapp stop failed: {e!r}",
                   flush=True)
+    # The translation engine's node child (docs/live-translator.md 18.6.5),
+    # for the kokoro sidecar's reason. `stop` is idempotent. A hub a test
+    # builds by hand has none.
+    engine = getattr(hub, "translator_engine", None)
+    if engine is not None:
+        try:
+            await engine.stop()
+        except Exception as e:                        # noqa: BLE001
+            print(f"[butler] restart: translator engine stop failed: "
+                  f"{e!r}", flush=True)
     # The Telegram reader (docs/messaging.md MS-25): its long poll is a
     # daemon thread the exec ends anyway; stopping the loop first means no
     # update is taken by an image that is about to go.
@@ -3314,6 +3406,14 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
 
         404 in endpoint mode, matching `GET /api/session/current`. Answers
         `{"id", "project", "projectId"}`.
+
+        `{"kind": "translator"}` births a TRANSLATOR chat through the same
+        body (docs/live-translator.md 18.6.3): refused BEFORE the birth only
+        for STATIC reasons (switch off, or the loaded engines cannot cover
+        both languages: 409; finding 1, the engine's health is never one),
+        born with `focus=False` (finding 4: the current conversation and the
+        router's memory stay) and the translator origin. Any other kind, or
+        a kind with an `agent`, is a 400.
         """
         if hub.session_brain() is None:
             return web.json_response({"error": NO_CONVERSATION}, status=404)
@@ -3327,6 +3427,21 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
         # docs/chat-agent-picker.md AP-1: checked BEFORE the birth, so a
         # refused agent mints nothing.
         agent = str(body.get("agent") or "").strip()
+        kind = str(body.get("kind") or "").strip()
+        if kind:
+            refused = _refused_kind(hub, kind, agent)
+            if refused is not None:
+                return refused
+            try:
+                born = await hub.new_conversation(
+                    wanted, focus=False,
+                    origin={"kind": chats_mod.TRANSLATOR_ORIGIN,
+                            "pair": ["en", "pt"]})
+            except (KeyError, ValueError) as e:
+                return web.json_response({"error": str(e)}, status=400)
+            print(f"[butler] a translator conversation was started from the "
+                  f"page: {born['id']}, born in {born['project']} (18.6.3)")
+            return web.json_response(born)
         refused = _refused_agent(hub.settings, agent) if agent else None
         if refused is not None:
             return refused
@@ -3370,6 +3485,55 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
         doc = _with_agent(hub, [{"id": cid, "harness": chat["harness"],
                                  "model": model}])[0]
         return web.json_response(_with_choice(hub, brain, doc))
+
+    async def post_chat_memory(req):
+        """Opt ONE translator chat in or out of memory search
+        (docs/live-translator.md 18.6.3, R6, AC-834): `{"remember": bool}`
+        writes `origin.memory`, the one origin key written after birth.
+        Owner-only (`access.OWNER_ONLY`). 404 an unknown id, 400 a chat that
+        is not a translator chat or a value that is not a bool; nothing is
+        written on a refusal. Answers `{"id", "origin"}`."""
+        brain = hub.session_brain()
+        if brain is None:
+            return web.json_response({"error": NO_CONVERSATION}, status=404)
+        try:
+            body = await req.json()
+            remember = body["remember"]
+        except Exception:                                 # noqa: BLE001
+            return web.json_response(
+                {"error": 'body must be {"remember": true or false}'},
+                status=400)
+        cid = req.match_info["cid"]
+        try:
+            done = await asyncio.to_thread(brain.set_translator_memory, cid,
+                                           remember)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        if done is None:
+            return web.json_response(
+                {"error": f"no conversation {cid!r}"}, status=404)
+        return web.json_response(done)
+
+    async def get_translator_model(req):
+        """One Bergamot model file for the page's own engine (device mode,
+        docs/live-translator.md 18.6.7). `pair` and `part` are KEYS of the
+        closed `TRANSLATOR_MODEL_FILES` table, never a path; anything else
+        is a 404. A table file that is not on disk is a 404 naming the fetch
+        script (it is not in git)."""
+        key = (req.match_info["pair"], req.match_info["part"])
+        rel = TRANSLATOR_MODEL_FILES.get(key)
+        if rel is None:
+            return web.json_response(
+                {"error": f"no translator model file {'/'.join(key)!r}"},
+                status=404)
+        path = BERGAMOT_MODELS / rel
+        if not await asyncio.to_thread(path.is_file):
+            return web.json_response(
+                {"error": f"{rel} is not installed; run "
+                          f"scripts/fetch-bergamot.py"}, status=404)
+        return web.FileResponse(path, headers={
+            "Content-Type": "application/octet-stream",
+            "X-Content-Type-Options": "nosniff"})
 
     async def get_agent_models(req):
         """What the chat chip's sheet lists for one agent (CM-7, CM-8,
@@ -3843,6 +4007,10 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
     app.router.add_post("/api/session/new", post_session_new)
     app.router.add_post("/api/chats/{cid}/agent", post_chat_agent)   # AP-2
     app.router.add_post("/api/chats/{cid}/model", post_chat_model)   # CM-1
+    # docs/live-translator.md 18.6.3 (owner-only, access.OWNER_ONLY), 18.6.7
+    app.router.add_post("/api/chats/{cid}/memory", post_chat_memory)
+    app.router.add_get("/api/translator/model/{pair}/{part}",
+                       get_translator_model)
     app.router.add_get("/api/agents/{agent}/models", get_agent_models)
     app.router.add_post("/api/session/open", post_session_open)
     app.router.add_post("/api/session/rewind", post_session_rewind)
@@ -3925,12 +4093,10 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
     async def take_browse(req):
         return await post_browse(hub, req)
 
-    async def take_project_stop(req):
-        """The confirm dialog's "yes" button, and nothing else on the page
-        (docs/filing-and-pacing.md 1.7, phase 5). The work is module-level so
-        the refusals and the TOCTOU swallow can be driven without a socket,
-        like every route here."""
-        return await post_project_stop(hub, req)
+    async def take_project_open(req):
+        """The project menu's "Open in Explorer/Finder" (docs/open-folder.md
+        OF-2). The work is module-level so it can be driven without a socket."""
+        return await post_project_open(hub, req)
 
     async def read_project_files(req):
         return await get_project_files(hub, req, preview=False)
@@ -3948,7 +4114,7 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
     app.router.add_post("/api/shortcuts", write_shortcuts)
     app.router.add_delete("/api/shortcuts/{sid}", drop_shortcut)
     app.router.add_post("/api/browse", take_browse)
-    app.router.add_post("/api/project/{id}/stop", take_project_stop)
+    app.router.add_post("/api/project/{id}/open", take_project_open)
     app.router.add_get("/api/project/{id}/files", read_project_files)
     app.router.add_get("/api/project/{id}/file", read_project_file)
     app.router.add_get("/api/project/{id}/raw", read_project_raw)
@@ -4366,6 +4532,12 @@ def make_app(cfg: dict, local_url: str = "") -> web.Application:
         # the switch either way.
         if whatsapp is not None:
             await whatsapp.start()
+        # The translation engine (docs/live-translator.md 18.6.5): `attach`
+        # only registers its listener and schedules the first switch, so the
+        # boot never waits on the child. A hub a test builds by hand has none.
+        engine = getattr(hub, "translator_engine", None)
+        if engine is not None:
+            engine.attach(hub.settings)
         if telegram is not None:
             notify_telegram.serve(telegram)
             await telegram.open()

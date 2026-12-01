@@ -157,6 +157,11 @@ class TurnPipeline:
         self._fed_bytes = 0          # everything ever fed, before trimming
         self._dropped_bytes = 0      # how much has scrolled off the front
         self._onset_abs: int | None = None
+        # `self.clock` at the last frame that counted as speech, or None: the
+        # translator's join window and grace are measured from it on THIS
+        # clock, so a test drives them with a fake one
+        # (docs/live-translator.md 18.6.6, finding 17).
+        self._last_voice_t: float | None = None
         # Bytes of back-fill captured BEFORE the wake word fired (hub._preroll,
         # AC-800). The wake phrase lives in there, so neither voicing nor the
         # onset may start inside it. 0 for a source with no pre-roll at all:
@@ -265,6 +270,11 @@ class TurnPipeline:
         """
         self._lookback_bytes = max(0, int(n_bytes))
 
+    def last_voice_at(self) -> float | None:
+        """`self.clock` at the last voiced frame, or None before any speech
+        (docs/live-translator.md 18.6.6, AC-844)."""
+        return self._last_voice_t
+
     def onset_offset(self) -> int:
         """Byte offset into the CURRENT buffer where voicing began, or 0.
 
@@ -320,10 +330,12 @@ class TurnPipeline:
                                     after_silence_ms=round(self._silence_ms))
                     self._silence_ms = 0.0
                     self._speech_ms += ms
+                    self._last_voice_t = self.clock()
             elif level >= on and after_fire:
                 self._voiced = True
                 self._speech_ms += ms
                 self._silence_ms = 0.0
+                self._last_voice_t = self.clock()
                 trace.trace("speech_start", turn=self.turn,
                             level=f"{level:.3f}")
 
@@ -458,6 +470,7 @@ class TurnPipeline:
                     tail=trace.tail(self._transcript))
         if discard:
             self._session.reset_turn()
+            self._session.close()         # this turn's use of it is over
             self._asr_in_use = False      # nothing was ever handed to a thread
             self.on_final(Final(text=""), reason)
             return
@@ -473,10 +486,20 @@ class TurnPipeline:
         asking "is the recognizer free" in that window would be told yes and
         would open a second `Session` on the same `Model`, which returns EMPTY
         transcripts on BOTH sides, silently, 9 times out of 9.
+
+        The session is CLOSED here, once finalize has returned, because
+        nothing else closes it on a turn that ends normally: `Hub._rearm`
+        drops the pipeline. An unclosed transcribe.cpp session keeps its
+        worker thread and native buffers for the life of the daemon (MEASURED
+        2026-11-08: about 57 MB per turn on the Mac mini's Metal backend; 5.1 GB
+        RSS after 37 h). Not in `run()`'s `finally`: on a `capture_end_hint`
+        the run loop can exit before this thread has called `finalize`, and
+        a closed session never delivers the turn's Final.
         """
         try:
             self._session.finalize()
         finally:
+            self._session.close()
             self._finalizing = False
             self._asr_in_use = False
 

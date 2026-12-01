@@ -423,8 +423,11 @@ async def test_a_scheduled_run_is_a_silent_typed_turn_in_its_own_chat(
 async def test_a_busy_project_never_stops_the_owner(tmp_path, monkeypatch):
     """AC-460: the owner's agent in SITE is working (blocked on its own
     question, so it stays busy); the run waits, the owner's turn keeps
-    running, and past grace the run is skipped_busy. Nothing is stopped."""
+    running, and past grace the run is skipped_busy. Nothing is stopped.
+    At limit 1 the owner's agent FILLS the project; below the limit a run
+    starts beside it (owner, 2026-11-20, docs/parallel-same-project.md)."""
     hub = _harness_hub(tmp_path, monkeypatch)
+    hub.settings.set("project_agent_limit", 1)
     row = _project(hub, tmp_path)
     recipe = hub.library.recipes.save(None, "Weekly review", row, "Review.")
     ask = ports.Ask(qid="q-owner", method="confirm", message="Go on?")
@@ -505,9 +508,11 @@ async def test_the_busy_check_agrees_with_the_agents_own_decision(
     """`_Host.refusal_for` is a READ-ONLY copy of what `plan()` decides for
     a new conversation (D-18): driven through the same four states -- an
     empty project, a busy agent there, an idle one there (evicted, D1=A),
-    and the global cap full -- the two must agree every time."""
+    and the global cap full -- the two must agree every time. Limit 1, so
+    one busy agent is a FULL project."""
     from daemon.adapters.brain_harness import CapReached
     hub = _harness_hub(tmp_path, monkeypatch)
+    hub.settings.set("project_agent_limit", 1)
     home = _project(hub, tmp_path)
     away = _project(hub, tmp_path, "owner", "OWNER")
     host = hub.brain.host

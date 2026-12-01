@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bergamot spike</title>
+<!--
+Offline translation bake-off page (docs/live-translator.md 9.3). Not a test.
+Served by spike_translator_bergamot_serve.py; the same WASM engine and models
+as spike_translator_bergamot.mjs. Tap Run: it loads both models, runs the
+contract pass (latency, 40 short replies, 400 rows) and POSTs the result JSON.
+?auto=1 starts the run on load; ?name=<tag> overrides the UA tag in the file name.
+-->
+<style>
+body { font: 16px/1.4 system-ui, sans-serif; margin: 0; padding: 16px; background: #fff; color: #111; }
+@media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
+button { font-size: 20px; padding: 12px 28px; }
+table { border-collapse: collapse; margin-top: 12px; }
+td, th { border: 1px solid #888; padding: 4px 8px; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+pre { white-space: pre-wrap; word-break: break-word; }
+progress { width: 100%; }
+</style>
+</head>
+<body>
+<h1>Bergamot spike</h1>
+<button id="run">Run</button>
+<p id="status">Idle.</p>
+<progress id="bar" value="0" max="1"></progress>
+<div id="summary"></div>
+<pre id="info"></pre>
+<script>
+"use strict";
+const PAIRS = {
+  en: { from: "en", to: "pt", dir: "en-pt", tag: "enpt" },
+  pt: { from: "pt", to: "en", dir: "pt-en", tag: "pten" },
+};
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+
+function uaTag() {
+  if (params.get("name")) return params.get("name");
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua);
+  if (ios) return /CriOS/.test(ua) ? "ios-chrome" : /FxiOS/.test(ua) ? "ios-firefox" : "ios-safari";
+  if (/Android/.test(ua)) return "android-chrome";
+  if (/Firefox\//.test(ua)) return "desk-firefox";
+  if (/Edg\//.test(ua)) return "desk-edge";
+  if (/Chrome\//.test(ua)) return "desk-chrome";
+  return "desk-safari";
+}
+
+const worker = new Worker("engine/translator-worker.js");
+let nextId = 1;
+const pending = new Map();
+worker.onmessage = ({ data: { id, result, error } }) => {
+  const p = pending.get(id);
+  pending.delete(id);
+  if (error) p.reject(new Error(error.message)); else p.resolve(result);
+};
+worker.onerror = (e) => { $("status").textContent = "worker error: " + (e.message || e); };
+const rpc = (name, ...args) => new Promise((resolve, reject) => {
+  const id = nextId++;
+  pending.set(id, { resolve, reject });
+  worker.postMessage({ id, name, args });
+});
+
+const status = (s) => { $("status").textContent = s; };
+const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+const p90 = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.ceil(s.length * 0.9) - 1)]; };
+
+async function getBuf(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(url + " HTTP " + r.status);
+  return r.arrayBuffer();
+}
+
+async function loadModels() {
+  const t0 = performance.now();
+  let bytes = 0;
+  await rpc("initialize", { useNativeIntGemm: false, cacheSize: 0 });
+  for (const p of Object.values(PAIRS)) {
+    status("Loading " + p.dir + " ...");
+    const base = "models/" + p.dir + "/";
+    const [model, shortlist, vocab] = await Promise.all([
+      getBuf(base + "model." + p.tag + ".intgemm.alphas.bin"),
+      getBuf(base + "lex.50.50." + p.tag + ".s2t.bin"),
+      getBuf(base + "vocab." + p.tag + ".spm"),
+    ]);
+    bytes += model.byteLength + shortlist.byteLength + vocab.byteLength;
+    await rpc("loadTranslationModel", { from: p.from, to: p.to }, { model, shortlist, vocabs: [vocab, vocab] });
+  }
+  return { ms: performance.now() - t0, bytes };
+}
+
+async function tr(lang, text) {
+  const p = PAIRS[lang];
+  const t0 = performance.now();
+  try {
+    const r = await rpc("translate", { models: [{ from: p.from, to: p.to }], texts: [{ text, html: false }] });
+    return { text: r[0].target.text, total_ms: performance.now() - t0, error: null };
+  } catch (e) {
+    return { text: "", total_ms: performance.now() - t0, error: String(e.message || e) };
+  }
+}
+
+async function run() {
+  $("run").disabled = true;
+  const tag = uaTag();
+  const t00 = performance.now();
+  try {
+    status("Fetching inputs ...");
+    const audio = await (await fetch("api/clips", { cache: "no-store" })).json();
+    const clips = audio.clips, shorts = audio.short;
+    const load = await loadModels();
+    $("info").textContent = "load " + load.ms.toFixed(0) + " ms, model bytes " + load.bytes +
+      "\ncrossOriginIsolated " + self.crossOriginIsolated + ", SharedArrayBuffer " + (typeof SharedArrayBuffer) +
+      "\nUA " + navigator.userAgent;
+    const total = 6 + 50 + shorts.length + clips.length * 2;
+    let done = 0;
+    const tick = (label) => { done++; $("bar").max = total; $("bar").value = done; status(label + " " + done + "/" + total); };
+
+    for (const lang of ["en", "pt"]) for (const c of clips.filter((c) => c.lang === lang).slice(0, 3)) { await tr(lang, c.hyp); tick("warm-up"); }
+    const latency = [];
+    for (const lang of ["en", "pt"]) {
+      for (const c of clips.filter((c) => c.lang === lang).slice(0, 25)) {
+        const r = await tr(lang, c.hyp);
+        latency.push({ lang, total_ms: r.total_ms, chars_out: r.text.length, error: r.error });
+        tick("latency");
+      }
+    }
+    const short = [];
+    for (const s of shorts) {
+      const r = await tr(s.lang, s.hyp);
+      short.push({ lang: s.lang, in: s.hyp, text: r.text, error: r.error });
+      tick("short");
+    }
+    const results = [];
+    for (const c of clips) {
+      for (const input of ["ref", "hyp"]) {
+        const r = await tr(c.lang, c[input]);
+        results.push({ id: c.id, lang: c.lang, input, text: r.text, total_ms: r.total_ms, error: r.error });
+        tick("results");
+      }
+    }
+
+    const out = {
+      engine: "bergamot",
+      model: "Mozilla Firefox Translations base-memory en-pt (retrain_hr_fix_names_Vnb0RUXTTd67hR-oLHM3eg) + pt-en (retrain_hr_drxrs5bGSsOWvfK9lyZISw)",
+      device: "browser-wasm",
+      runtime: "@browsermt/bergamot-translator 0.4.9 wasm in a Web Worker, int8shiftAlphaAll, in-wasm fallback gemm, single thread; " + navigator.userAgent,
+      threads: 1,
+      model_bytes: load.bytes,
+      load_ms: Math.round(load.ms),
+      notes: "beam-size 1 (engine default), shortlist lex.50.50, html false, one translate call per phrase, cacheSize 0. crossOriginIsolated=" +
+        self.crossOriginIsolated + ". hardwareConcurrency=" + navigator.hardwareConcurrency + ". Whole run " + ((performance.now() - t00) / 1000).toFixed(0) + " s.",
+      results, short, latency,
+    };
+
+    let rows = "<tr><th>direction</th><th>median ms</th><th>p90 ms</th><th>failures</th></tr>";
+    for (const lang of ["en", "pt"]) {
+      const v = latency.filter((r) => r.lang === lang).map((r) => r.total_ms);
+      const fails = results.filter((r) => r.lang === lang && r.error).length + latency.filter((r) => r.lang === lang && r.error).length +
+        short.filter((r) => r.lang === lang && r.error).length;
+      rows += "<tr><td>" + PAIRS[lang].from + "->" + PAIRS[lang].to + "</td><td>" + med(v).toFixed(1) + "</td><td>" + p90(v).toFixed(1) + "</td><td>" + fails + "</td></tr>";
+    }
+    $("summary").innerHTML = "<table>" + rows + "</table><p>load " + load.ms.toFixed(0) + " ms. " + navigator.userAgent + "</p>";
+
+    status("Posting result ...");
+    const name = "bergamot-" + tag;
+    const resp = await fetch("api/result?name=" + encodeURIComponent(name), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(out) });
+    if (!resp.ok) throw new Error("POST failed HTTP " + resp.status);
+    status("Done. Posted as " + name + ".json");
+    window.__done = { name, ok: true };
+  } catch (e) {
+    status("FAILED: " + (e.stack || e));
+    window.__done = { ok: false, error: String(e) };
+  } finally {
+    $("run").disabled = false;
+  }
+}
+
+$("run").onclick = run;
+if (params.get("auto") === "1") run();
+</script>
+</body>
+</html>

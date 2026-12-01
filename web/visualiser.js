@@ -268,6 +268,7 @@
        forgot to pass it gets no effect written rather than a lookup this
        file has no business doing. */
     var fxEl = opts.fx || null;
+    var fxWrote = { level: '', dir: '' };   // the last --fx-level / --fx-dir written
 
     /* The three accessibility queries, held as MediaQueryList objects and read
        on every frame. A boolean captured at construction is the defect: the
@@ -353,15 +354,34 @@
     }
 
     /* ---- canvas plumbing --------------------------------------------------- */
+    /* A canvas's CSS size, kept by ONE ResizeObserver instead of read with
+       getBoundingClientRect on every frame. MEASURED 2026-11-25 (idle page,
+       Lantern, listening): the per-frame read was 2.9% of a 10 s CPU profile,
+       most of it on Lantern's canvas, which is hidden at 0 x 0 and never
+       drawn. The observer also reports a canvas moved between slots
+       (`placeByStyle`) or hidden, so the cache cannot go stale. */
+    var sizes = new WeakMap();
+    var sizer = new global.ResizeObserver(function (es) {
+      for (var i = 0; i < es.length; i++) {
+        var r = es[i].contentRect;
+        sizes.set(es[i].target, { w: r.width, h: r.height });
+      }
+    });
     function fit(c) {
       // Capped at 2: past that a phone renders four times the pixels for a
       // difference nobody can see at arm's length.
       var dpr = Math.min(global.devicePixelRatio || 1, 2);
-      var r = c.getBoundingClientRect();
-      var w = Math.max(1, Math.round(r.width * dpr));
-      var h = Math.max(1, Math.round(r.height * dpr));
+      var r = sizes.get(c);
+      if (!r) {                      // first sight: measure once, then observe
+        var b = c.getBoundingClientRect();
+        r = { w: b.width, h: b.height };
+        sizes.set(c, r);
+        sizer.observe(c);
+      }
+      var w = Math.max(1, Math.round(r.w * dpr));
+      var h = Math.max(1, Math.round(r.h * dpr));
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-      return { dpr: dpr, w: r.width, h: r.height };
+      return { dpr: dpr, w: r.w, h: r.h };
     }
 
     /* The deformation envelope: nothing at the edges, everything in the
@@ -1999,8 +2019,20 @@
         var fxLive = !armed ? 0
                    : thinking ? fxRest
                    : (live > fxRest ? live : fxRest);
-        fxEl.style.setProperty('--fx-level', String(clamp(fxLive, 0, 1)));
-        fxEl.style.setProperty('--fx-dir', mode === 'output' ? '1' : '0');
+        /* Written only when it CHANGES, the level to two decimals: every
+           write invalidates style under `#composerFx`, and an unchanged write
+           per frame was 2.9% of an idle profile (MEASURED 2026-11-25). A
+           0.01 step of the glow is below what anyone can see. */
+        var fxLevelStr = (Math.round(clamp(fxLive, 0, 1) * 100) / 100).toString();
+        var fxDirStr = mode === 'output' ? '1' : '0';
+        if (fxLevelStr !== fxWrote.level) {
+          fxEl.style.setProperty('--fx-level', fxLevelStr);
+          fxWrote.level = fxLevelStr;
+        }
+        if (fxDirStr !== fxWrote.dir) {
+          fxEl.style.setProperty('--fx-dir', fxDirStr);
+          fxWrote.dir = fxDirStr;
+        }
 
         /* THE TWO CANVAS TREATMENTS (STEP 3, docs/voice-effects.md).
            `mist` and `bloom` are CSS and never touch `mainCanvas`; `ember`

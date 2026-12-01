@@ -88,7 +88,7 @@ GONE = ("lookBtn", "lookPop", "muteChip", "headerMore", "headerMorePop",
         "filesBtn", "sbClose", "footDot", "moreWrap")
 
 HOMES = {
-    "sidebar": ("newChat", "searchRow", "chatSearch", "libraryBtn",
+    "sidebar": ("newChat", "searchRow", "libraryBtn",
                 "projAdd", "acctBtn", "settingsBtn"),
     "acctPop": ("acctSettings", "acctAppear", "tasksPageBtn", "keysBtn",
                 "diagBtn", "restartBtn"),

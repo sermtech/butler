@@ -22,6 +22,7 @@ import re
 import json
 import os
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
@@ -396,6 +397,50 @@ SCHEMA: tuple[Setting, ...] = (
     _s("cue_volume", 0.13, "tts", "Cue volume", kind="number",
        minimum=0.0, maximum=1.0),
 
+    # -- translator ---------------------------------------------------------- #
+    # docs/live-translator.md 18.6.1 (AC-824, AC-825). None restart-flagged:
+    # each is read per turn or per request, or applied live (the engine child
+    # starts and stops on change, 18.6.5; `translator_memory` is read at every
+    # memory search, 18.6.3). `translator_pause` shares `patience`'s stored
+    # values and labels so the two pause controls read the same (AC-812).
+    _s("translator_enabled", False, "translator", "Translator", kind="bool",
+       help="Shows a Translator screen that interprets a spoken conversation "
+            "between English and Portuguese: each phrase is spoken back in "
+            "the other language. Off by default. Needs a recognition model "
+            "that understands both languages (Nemotron)."),
+    _s("translator_where", "desk", "translator", "Where translation runs",
+       choices=("desk", "device"),
+       labels={"desk": "This computer", "device": "The phone or tablet"},
+       help="Where the translating is done. This computer is the default. "
+            "The phone or tablet translates in its own browser, which loads "
+            "the translation files first; if it cannot, it says so and "
+            "nothing is translated here instead. Recognition and the voice "
+            "stay on this computer either way."),
+    _s("translator_pause", "balanced", "translator", "Translator pause length",
+       choices=("quick", "balanced", "patient"),
+       labels={"quick": "Short", "balanced": "Medium", "patient": "Long"},
+       help="How long a speaker may pause before their phrase is translated. "
+            "Short answers soonest; Long gives time to think mid-sentence. A "
+            "phrase picked up again quickly, before the voice starts, is "
+            "joined to the one before."),
+    _s("translator_talk_over", False, "translator", "Talk over the voice",
+       kind="bool",
+       help="Lets a speaker interrupt the translated voice: speech over it "
+            "stops it and starts a new phrase. Off, the microphone waits "
+            "while the voice plays, which is safer when the microphone can "
+            "hear the speaker."),
+    _s("translator_captions", True, "translator", "Live captions",
+       kind="bool",
+       help="Shows the translation on screen while the person is still "
+            "speaking. A finished sentence is translated once and stays; the "
+            "rest is updated as they talk."),
+    _s("translator_memory", False, "translator", "Remember translations",
+       kind="bool",
+       help="Lets Butler's memory search read every translator conversation, "
+            "old and new. Off, they are still listed and searchable in the "
+            "chat list, but used as memory only when a conversation is opted "
+            "in on its own."),
+
     # -- look ---------------------------------------------------------------- #
     # On the daemon rather than in the browser, for the same reason as every
     # other preference here (D-2, AC-8). These are the ones it is most
@@ -620,6 +665,18 @@ SCHEMA: tuple[Setting, ...] = (
        help="The small always-warm model that classifies each utterance. "
             "Blank means the endpoint's own default. Keep it small: this one "
             "runs on every single thing you say."),
+    # docs/chat-titles.md TT-1 (AC-860): read when a title would be written,
+    # so not restart-flagged. The router model above writes it (TT-3). On by
+    # default (owner, 2026-11-06).
+    _s("chat_titles", "smart", "brain", "Chat titles",
+       choices=("smart", "first_words"),
+       labels={"smart": "Written by a model", "first_words": "First words"},
+       help="What a conversation is called in the list. Written by a model "
+            "asks the router model above for a short title once the first "
+            "answer is in; with no router model chosen nothing is written "
+            "and the log says why. First words uses the start of the first "
+            "thing you said. Titles already written stay if you switch to "
+            "First words."),
     _s("endpoint_model", {"conn": "", "model": ""}, "brain",
        "Conversation model", kind="pair", choices_from="connections",
        favourites=True, quick="Brain",
@@ -837,12 +894,14 @@ SCHEMA: tuple[Setting, ...] = (
     # `harness_agents_max` and wanting more concurrency in one project at
     # once is the case this bound should be revisited for, not guessed at
     # now.
-    _s("project_agent_limit", 1, "harness", "Agents per project",
+    # Default 4 (docs/parallel-same-project.md PS-1, AC-564): agentnet measured
+    # four parallel agents optimal on this hardware and eight degraded.
+    _s("project_agent_limit", 4, "harness", "Agents per project",
        kind="number", minimum=1, maximum=10,
-       help="How many of those agents may be in the SAME project at once. "
-            "1 means a second chat on a project with a live agent waits for "
-            "the first to finish or be stopped. Designed to be raised past "
-            "1 later; today it is enforced at 1 either way. Bounded at 10 "
+       help="How many of those agents may be working in the SAME project at "
+            "once. They share the project folder. When the project is full, "
+            "a new chat there is refused until one of its agents finishes or "
+            "is stopped; nothing is stopped for you. Bounded at 10 "
             "here because that is the total agent count's own default "
             "(Agents at once) -- a project limit above however many agents "
             "run at all cannot bind."),
@@ -1059,9 +1118,8 @@ SCHEMA: tuple[Setting, ...] = (
        restart=True,
        help="The model that turns your speech into text. Parakeet "
             "understands English only. Nemotron understands other languages "
-            "too, but needs a specific language chosen below: it refuses "
-            "Automatic. A change restarts Butler by itself as soon as "
-            "nothing is running."),
+            "too, and works with Language set to Automatic. A change "
+            "restarts Butler by itself as soon as nothing is running."),
     _adv("asr_backend", "auto", "stt", "Recognition backend",
        choices=("auto", "vulkan", "cpu"), restart=True,
        labels={"auto": "Automatic", "vulkan": "GPU (Vulkan)", "cpu": "CPU"},
@@ -1538,6 +1596,15 @@ GROUPS = _validated_groups({
         "The voice Butler answers in, and the tones that mark heard-you, "
         "about-to-submit and taken.",
         section="voice"),
+    # docs/live-translator.md 18.6.1: not a stage, so no stage and no
+    # headline; under Voice, right after Speech.
+    "translator": Group(
+        "Translator", None, None,
+        "Butler as an interpreter between English and Portuguese, on its own "
+        "screen: each phrase is spoken back in the other language and kept as "
+        "a conversation. Nothing said there reaches the assistant or its "
+        "tools.",
+        section="voice"),
     "look": Group(
         "Appearance", None, "theme",
         "How this page looks. Kept on the daemon like every other "
@@ -1630,6 +1697,21 @@ SPOKEN_NEW_CONVERSATION = ("new conversation", "start a new conversation",
 # utterance that starts "remember that" or is exactly "forget that".
 SPOKEN_REMEMBER_PREFIX = "remember that"
 SPOKEN_FORGET = ("forget that",)
+
+# The translator's spoken exit (docs/live-translator.md 18.6.1, AC-833): the
+# WHOLE rest of an utterance after any leading wake phrase, accents and case
+# ignored. Bilingual because the session is; read only in a translator chat.
+SPOKEN_TRANSLATOR_EXIT = ("stop translating", "parar traducao")
+
+# The translator's STATIC problem (18.6.1, findings 10 and 19): what the
+# LOADED engines cannot do, so it changes only after a restart.
+TRANSLATOR_RECOGNIZER_PROBLEM = (
+    "The recognition model running now does not understand both English and "
+    "Portuguese, so the translator cannot hear one side. Choose Nemotron "
+    "under Recognition, Recognition model.")
+TRANSLATOR_VOICE_PROBLEM = "The speech engine has no voice for {label}."
+# The pair, in order, and the label each takes in the voice line.
+TRANSLATOR_LANGUAGES = (("en", "English"), ("pt", "Portuguese"))
 
 
 class SettingsError(ValueError):
@@ -1779,9 +1861,43 @@ class Settings:
             return bool(owner is not None and owner.effective())
         return self._values[spec.key] != spec.default
 
+    #: `() -> (recognizer languages, voice languages)` of the LOADED engines,
+    #: set by `build_hub` (docs/live-translator.md 18.6.1); None in a store
+    #: built without engines, whose translator then shows no problem.
+    languages_in_use = None
+
     def _problem(self, key: str) -> str:
+        if key == "translator_enabled":
+            if self.languages_in_use is None:
+                return ""
+            return self.translator_problem(*self.languages_in_use())
         owner = self._files.get(key) if key in FILE_KEYS else None
         return owner.problem() if owner is not None else ""
+
+    def translator_problem(self, recognizer: list[str],
+                           voices: list[str]) -> str:
+        """Why the translator cannot run on the LOADED engines, or "" (18.6.1).
+
+        `recognizer` is the loaded recognizer's `asr.info["languages"]`
+        (locales), `voices` is `ports.voice_languages(tts.info)` (primary
+        subtags). An EMPTY recognizer list is trusted, the hub's rule for an
+        adapter that reports none; an empty voice list is a problem. The
+        recognizer line comes first, then one voice line per missing
+        language. The birth route and `Hub.translator_frame` are the only
+        callers; nobody else spells the check."""
+        def subtags(tags):
+            return {str(t).strip().lower().replace("_", "-").split("-")[0]
+                    for t in tags}
+
+        heard, spoken = subtags(recognizer), subtags(voices)
+        lines = []
+        if recognizer and not all(lang in heard
+                                  for lang, _ in TRANSLATOR_LANGUAGES):
+            lines.append(TRANSLATOR_RECOGNIZER_PROBLEM)
+        lines += [TRANSLATOR_VOICE_PROBLEM.format(label=label)
+                  for lang, label in TRANSLATOR_LANGUAGES
+                  if lang not in spoken]
+        return " ".join(lines)
 
     @property
     def turn_mode(self) -> str:
@@ -1883,11 +1999,18 @@ class Settings:
             for w in WAKE_WORDS:
                 if self._values.get(wake_key(w.id)) == "new":
                     inert[wake_key(w.id)] = self.WAKE_NEW_UNDER_ENDPOINT
+            # A FOURTH (docs/live-translator.md 18.6.1): a translator session
+            # is a conversation, and Chat only keeps none.
+            for spec in SCHEMA:
+                if spec.group == "translator":
+                    inert[spec.key] = self.TRANSLATOR_UNDER_ENDPOINT
         return set(groups), inert
 
     WAKE_NEW_UNDER_ENDPOINT = (
         "Chat only keeps no conversations, so this word talks to the "
         "conversation on screen")
+    TRANSLATOR_UNDER_ENDPOINT = (
+        "Chat only keeps no conversations, so there is no translator screen")
 
     def pending(self) -> list[str]:
         """Restart-flagged keys whose value differs from what this process
@@ -2615,3 +2738,34 @@ def spoken_confirm(text: str) -> bool | None:
     if said in SPOKEN_NO:
         return False
     return None
+
+
+def _folded(text: str) -> str:
+    """Lower-cased, accents folded (NFKD, combining marks dropped),
+    punctuation stripped, whitespace collapsed: the translator matchers'
+    one normalization (docs/live-translator.md 18.6.1)."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^\w\s]", "", bare.lower()).split())
+
+
+def strip_wake_phrase(text: str) -> str:
+    """`text` without ONE leading phrase of any `WAKE_WORDS` entry, on or off
+    ("Hey Butler, parar traducao." -> "parar traducao."), the rest as said;
+    text that does not start with one comes back unchanged. Words are
+    compared folded (`_folded`), so case, accents and the punctuation around
+    them do not matter (18.6.1)."""
+    tokens = [(m.end(), _folded(m.group())) for m in re.finditer(r"\S+", text)]
+    tokens = [(end, word) for end, word in tokens if word]
+    for w in WAKE_WORDS:
+        words = w.phrase.split()
+        if [word for _, word in tokens[:len(words)]] == words:
+            return re.sub(r"^\W+", "", text[tokens[len(words) - 1][0]:])
+    return text
+
+
+def spoken_translator_exit(text: str) -> bool:
+    """Does this utterance end a translator session (AC-833)? The WHOLE rest
+    after `strip_wake_phrase` equals one of `SPOKEN_TRANSLATOR_EXIT`, folded;
+    no fuzz, so "stop translating that" is translated (finding 5)."""
+    return _folded(strip_wake_phrase(text)) in SPOKEN_TRANSLATOR_EXIT

@@ -44,6 +44,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Callable
 
 #: The whole always-on index, overflow line included (4.5): about 500 tokens
 #: at ~4 characters per token, an estimate until phase 5 measures it.
@@ -361,6 +362,9 @@ class MemoryStore:
     def __init__(self, root: Path, index=None):
         self.root = Path(root)
         self.index_db = index
+        # docs/live-translator.md 18.6.3: the LIVE `translator_memory`
+        # setting, read on every search; `build_hub` wires it.
+        self.translator_memory: Callable[[], bool] = lambda: False
         self._lock = threading.RLock()
         # Two caches keyed on a file's (mtime_ns, size), so `reconcile` --
         # run before every write, forget and search -- re-reads only what
@@ -595,7 +599,8 @@ class MemoryStore:
             raise MemoryRefused("query must be text")
         with self._lock:
             self.reconcile()
-            return self.index_db.search(query, limit)
+            return self.index_db.search(
+                query, limit, translator=bool(self.translator_memory()))
 
     def _sync(self) -> None:
         if self.index_db is not None:

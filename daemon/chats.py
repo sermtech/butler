@@ -213,6 +213,20 @@ def is_guest_chat(row: dict) -> bool:
     return isinstance(origin, dict) and origin.get("kind") == GUEST_ORIGIN
 
 
+#: The `origin` kind that marks a TRANSLATOR chat (docs/live-translator.md
+#: 18.6.3): an interpreted conversation, born with `focus=False` and never
+#: the store's current one. Its utterances go to the translator, never the
+#: brain (AC-828); memory reads it only when opted in (AC-834).
+TRANSLATOR_ORIGIN = "translator"
+
+
+def is_translator_chat(row: dict) -> bool:
+    """Is this chat record, listing row or transcript a translator chat?
+    `is_guest_chat`'s shape."""
+    origin = row.get("origin")
+    return isinstance(origin, dict) and origin.get("kind") == TRANSLATOR_ORIGIN
+
+
 def _window(messages: list, limit: int | None) -> list:
     """The newest `limit` messages, or all of them. One definition, so the
     current conversation and a past one are cut the same way (AC-164)."""
@@ -240,6 +254,11 @@ def _title(chat: dict) -> str:
     origin = chat.get("origin")
     if isinstance(origin, dict) and origin.get("title"):
         return str(origin["title"])
+    # SECOND EXCEPTION, ALSO MARKED: a title the small model wrote because
+    # the owner asked for that (docs/chat-titles.md TT-5). Its own key, so a
+    # model's words are never mistaken for the owner's.
+    if chat.get("autoTitle"):
+        return str(chat["autoTitle"])
     for m in chat["messages"]:
         if m.get("role") != "user":
             continue
@@ -443,8 +462,12 @@ class ChatStore:
         having -- and every other row on disk is reached by opening it. That is
         AC-35 unchanged: the transcript and the agent's own reference both come
         back with this record.
+
+        Never a TRANSLATOR chat (docs/live-translator.md 18.6.12, finding 4):
+        it is never current, so `chat_for`'s fallback cannot put a turn in it
+        after a restart either.
         """
-        found = self._records()
+        found = [c for c in self._records() if not is_translator_chat(c)]
         return found[0] if found else _blank()
 
     def _read(self, path: Path) -> dict | None:
@@ -520,9 +543,14 @@ class ChatStore:
         """
         return chat_id in self._open
 
-    def open(self, chat_id: str) -> dict | None:
+    def open(self, chat_id: str, focus: bool = True) -> dict | None:
         """Make one conversation the one a turn goes to. None if there is no
         such record (AC-239, AC-240).
+
+        `focus=False` HOLDS it without moving the pointer: a translator chat
+        is readable and appendable but never current, so the `chat_for`
+        fallback can never put another device's turn in it
+        (docs/live-translator.md 18.6.3, finding 4).
 
         THE ID IS A KEY OF WHAT THIS STORE LISTED, never a path component --
         `find()`'s rule and `find()`'s reason.
@@ -542,12 +570,14 @@ class ChatStore:
         """
         held = self._open.get(chat_id)
         if held is not None:
-            self._current = chat_id
+            if focus:
+                self._current = chat_id
             return held
         for chat in self._records():
             if chat["id"] == chat_id:
                 self._open[chat_id] = chat
-                self._current = chat_id
+                if focus:
+                    self._current = chat_id
                 return chat
         return None
 
@@ -1153,6 +1183,10 @@ class ChatStore:
         snapshot["project"] = chat["project"]
         snapshot["parentMessageId"] = message_id
         snapshot["messages"] = list(chat["messages"])
+        # The copy is the whole original, so it keeps the original's name
+        # (docs/chat-titles.md TT-9).
+        if chat.get("autoTitle"):
+            snapshot["autoTitle"] = chat["autoTitle"]
         snapshot["sessionRef"] = self._move_session(chat, snapshot)
         if self.artifacts is not None:
             # The copy names the same artifact ids, under its OWN id, so it
@@ -1161,6 +1195,10 @@ class ChatStore:
         self._write(snapshot)
 
         chat["messages"] = chat["messages"][:at]
+        # No answer left, so nothing the title was written from either: the
+        # next first answer is titled again (TT-9).
+        if not any(m.get("role") == "assistant" for m in chat["messages"]):
+            chat.pop("autoTitle", None)
         chat["sessionRef"] = ""
         # AND THE GENERATION MOVES, which is the whole of AC-192 actually
         # working. Blanking `sessionRef` alone buys nothing and this file has
@@ -1258,8 +1296,10 @@ class ChatStore:
         return self.current()
 
     def append(self, chat_id: str, role: str, content: str,
-               stopped: bool = False) -> None:
+               stopped: bool = False,
+               translation: dict | None = None) -> str:
         """One message into a NAMED conversation, and its whole file rewritten.
+        Answers the minted message id, or "" when it was dropped.
 
         **THE CONVERSATION IS AN ARGUMENT, AND THAT IS AC-241 finally being
         true of the record as well as of the children.** It used to read
@@ -1284,6 +1324,11 @@ class ChatStore:
         docs/turn-feedback.md): `content` is what was shown before the stop,
         possibly empty, and the page draws a "stopped" note under it. Written
         only when true, so every other message is byte-identical to before.
+
+        `translation` marks a translator chat's assistant line
+        (docs/live-translator.md 18.6.3): `{src, tgt, of, redoes?}`, `of` the
+        original's user message id, `redoes` the translation it replaces (a
+        redo APPENDS, never edits). Written only when given, `stopped`'s rule.
         """
         chat = self._open.get(chat_id) if chat_id else None
         if chat is None:
@@ -1293,11 +1338,13 @@ class ChatStore:
             print(f"[butler] WARNING: a {role} message named conversation "
                   f"{chat_id!r}, which no record has; it is dropped rather "
                   f"than written into another conversation (AC-241)")
-            return
+            return ""
         message = {"id": _mint_id("msg"), "role": role, "content": content,
                    "timestamp": _now_ms()}
         if stopped:
             message["stopped"] = True
+        if translation is not None:
+            message["translation"] = dict(translation)
         # Written only when something was shown, so every other message is
         # byte-identical to before (AC-623).
         shown = self._shown.pop((chat["id"], role), None)
@@ -1306,6 +1353,63 @@ class ChatStore:
         chat["messages"].append(message)
         chat["updatedAt"] = _now_ms()
         self._write(chat)
+        return message["id"]
+
+    # -- translator chats (docs/live-translator.md 18.6.3) ------------------ #
+    def _held_or_found(self, chat_id: str) -> dict | None:
+        """The held dict, else the one record whose id matches (`find`'s id
+        match, never a path join). Holds nothing and moves nothing."""
+        held = self._open.get(chat_id) if chat_id else None
+        if held is not None:
+            return held
+        return next((c for c in self._records() if c["id"] == chat_id), None)
+
+    def origin_of(self, chat_id: str) -> dict | None:
+        """This chat's `origin`, or None (no such chat, or none stamped).
+        Blocking on an unheld chat: callers use `asyncio.to_thread`."""
+        chat = self._held_or_found(chat_id)
+        origin = chat.get("origin") if chat is not None else None
+        return dict(origin) if isinstance(origin, dict) else None
+
+    def last_translation(self, chat_id: str) -> dict | None:
+        """The newest assistant message carrying `translation`, as `{msg, of,
+        original, text, src, tgt}` (`original` the content of the user
+        message it is `of`), or None. Blocking like `origin_of`."""
+        chat = self._held_or_found(chat_id)
+        if chat is None:
+            return None
+        for m in reversed(chat["messages"]):
+            mark = m.get("translation")
+            if m.get("role") != "assistant" or not isinstance(mark, dict):
+                continue
+            original = next((u for u in chat["messages"]
+                             if u.get("id") == mark.get("of")), None)
+            return {"msg": m["id"], "of": mark.get("of"),
+                    "original": (original or {}).get("content", ""),
+                    "text": m.get("content", ""),
+                    "src": mark.get("src"), "tgt": mark.get("tgt")}
+        return None
+
+    def set_translator_memory(self, chat_id: str,
+                              remember: bool) -> dict | None:
+        """Opt one translator chat in or out of memory (R6, AC-834):
+        `origin.memory`, the ONE origin key written after birth. `updatedAt`
+        does not move (`set_auto_title`'s rule): an opt-in is not activity.
+        Answers `{id, origin}`; None for an id no record has; ValueError for
+        a chat that is not a translator chat or a `remember` that is not a
+        bool, refused before anything is written."""
+        if not isinstance(remember, bool):
+            raise ValueError(f"remember must be true or false, got "
+                             f"{remember!r}")
+        chat = self._held_or_found(chat_id)
+        if chat is None:
+            return None
+        if not is_translator_chat(chat):
+            raise ValueError(f"conversation {chat_id!r} is not a translator "
+                             f"chat")
+        chat["origin"] = {**chat["origin"], "memory": remember}
+        self._write(chat)
+        return {"id": chat["id"], "origin": dict(chat["origin"])}
 
     def mark_unspoken(self, chat_id: str, tail: str, since_ms: int) -> None:
         """Mark the end of the LAST assistant message as shown and never
@@ -1356,6 +1460,55 @@ class ChatStore:
         last["agentElapsedMs"] = int(elapsed_ms)
         self._write(chat)
         return chat["harness"]
+
+    def title_source(self, chat_id: str) -> tuple[str, str] | None:
+        """What a title would be written FROM (docs/chat-titles.md TT-2,
+        TT-3): the first user message and the first assistant message, or
+        None when this chat must not be titled -- already titled, a
+        scheduled run (its title is fixed at birth), a guest's chat, a
+        translator chat (titled by its first user line,
+        docs/live-translator.md 18.6.3), or nothing the owner said yet
+        (AC-863)."""
+        chat = self._open.get(chat_id) if chat_id else None
+        if chat is None:
+            chat = next((c for c in self._records() if c["id"] == chat_id),
+                        None)
+        if (chat is None or chat.get("autoTitle") or is_guest_chat(chat)
+                or is_translator_chat(chat)):
+            return None
+        origin = chat.get("origin")
+        if isinstance(origin, dict) and origin.get("title"):
+            return None
+        first = {}
+        for m in chat["messages"]:
+            text = str(m.get("content") or "").strip()
+            if text and m.get("role") in ("user", "assistant"):
+                first.setdefault(m["role"], text)
+        if "user" not in first:
+            return None
+        return first["user"], first.get("assistant", "")
+
+    def set_auto_title(self, chat_id: str, title: str,
+                       source: tuple[str, str]) -> bool:
+        """Keep the title the small model wrote (TT-4), answering whether it
+        was kept. `updatedAt` does NOT move: a title is not activity, so the
+        list keeps its order.
+
+        Kept ONLY while `title_source` still answers the `source` it was
+        written from. The model takes seconds, and in that window the chat
+        can be deleted, rewound to its first message (TT-9) or titled by
+        another path; a title for an exchange the chat no longer holds is a
+        loud drop, never a write."""
+        if self.title_source(chat_id) != source:
+            print(f"[butler] the title for conversation {chat_id!r} is "
+                  f"dropped: the chat changed while it was being written")
+            return False
+        chat = self._open.get(chat_id)
+        if chat is None:
+            chat = next(c for c in self._records() if c["id"] == chat_id)
+        chat["autoTitle"] = title
+        self._write(chat)
+        return True
 
     def _turn_answer(self, chat_id: str,
                      since_ms: int) -> tuple[dict | None, dict | None]:

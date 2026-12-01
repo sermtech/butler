@@ -422,6 +422,9 @@ async def test_a_run_that_loses_the_slot_waits_and_retries_in_its_chat(
     refusal as its summary, notify nobody, and stop nothing; once the owner's
     turn ends, the next tick starts it again in the SAME chat."""
     hub, row, a = _setup(tmp_path, monkeypatch)
+    # The race needs a FULL project: one slot, held by the owner's turn (the
+    # shipped default became 4, docs/parallel-same-project.md AC-564).
+    hub.settings.set("project_agent_limit", 1)
     _write(hub.channels.folder, "owner")
     hub.brain.host._harness_for = lambda _chat=None: ports.build(
         ports.HARNESSES, "fake", ask=ports.Ask(

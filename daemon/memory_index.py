@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import memory as memory_mod
 from .chats import _title as chat_title
-from .chats import is_guest_chat
+from .chats import is_guest_chat, is_translator_chat
 
 #: Bumped whenever the tables change; an index with another number is rebuilt.
 #: 2: the porter tokenizer and the provenance table (12.11).
@@ -251,6 +251,12 @@ class MemoryIndex:
                     # the stat sync does not re-read it on every search.
                     row.update(kind="guest", title="", date="", project="")
                     body = None
+                elif (is_translator_chat(chat)
+                      and chat["origin"].get("memory") is not True):
+                    # docs/live-translator.md 18.6.3 (AC-834): indexed WITH
+                    # its body, as `translator` until opted in; `search`
+                    # reads these rows only while the LIVE setting is on.
+                    row.update(kind="translator")
         except (OSError, UnicodeDecodeError, ValueError, KeyError,
                 TypeError) as e:
             # Remembered as BROKEN at this stamp: one log line, not one per
@@ -271,8 +277,13 @@ class MemoryIndex:
                               (cur.lastrowid, row["title"], body))
 
     # -- the search (AC-432) ------------------------------------------------ #
-    def search(self, query: str, limit: int) -> list[dict]:
-        """Active notes first, then conversations, each up to `limit`."""
+    def search(self, query: str, limit: int,
+               translator: bool = False) -> list[dict]:
+        """Active notes first, then conversations, each up to `limit`.
+
+        `translator` admits the translator chats not opted in one by one
+        (docs/live-translator.md 18.6.3): the caller passes the LIVE
+        `translator_memory` setting, so a toggle needs no re-index."""
         terms = _terms(query)
         if not terms:
             return []
@@ -307,7 +318,8 @@ class MemoryIndex:
                 "SELECT d.id, d.title, d.date, d.project,"
                 " snippet(fts, 1, '', '', '...', ?)"
                 " FROM fts JOIN docs d ON d.rowid = fts.rowid"
-                " WHERE fts MATCH ? AND d.kind = 'chat'"
+                " WHERE fts MATCH ? AND d.kind IN ("
+                + ("'chat', 'translator'" if translator else "'chat'") + ")"
                 " ORDER BY bm25(fts, 4.0, 1.0) LIMIT ?",
                 (SNIPPET_TOKENS, match, limit)):
             label = self._label(project) if (self._label and project) else None

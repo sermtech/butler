@@ -1336,8 +1336,8 @@ SUPERSEDED, never a blanket MET for a whole spec.
   unfiltered. `daemon/butlerd.py`.
 - AC-186 MET -- matches title and message content, case-insensitive.
 - AC-187 MET -- content match carries a bounded snippet.
-- AC-188 MET -- sidebar search survives `paintChatList`'s `replaceChildren`
-  rebuild.
+- AC-188 SUPERSEDED 2026-11-10 by AC-895 -- the sidebar no longer filters;
+  the Search row opens the command palette (`docs/command-palette.md`).
 
 **rewind -- AC-189..AC-196** (`docs/rewind.md`, built 2026-09-10; overturns
 AC-97's "never an edit" clause, recorded there).
@@ -1951,6 +1951,140 @@ Desktop stalls the RDP audio channel for every app; `docs/lessons/desk.md`.)
 - AC-823 MET -- per press, a capture with no live audio still says NO AUDIO and
   cues failure, but reopens nothing (the next press opens fresh).
 
+
+**Smart chat titles -- AC-860..AC-866**
+(owner request 2026-11-06; `docs/chat-titles.md`; `test/test_chat_titles.py`.
+Reverses "do not add `title`" narrowly: a model writes `autoTitle` once.)
+- AC-860 MET -- `chat_titles` in group Brain, `smart` default (owner 2026-11-06), both values
+  labelled; with `first_words` no title request is sent.
+- AC-861 MET -- with `smart`, a turn's end sends ONE router request with the first
+  user and assistant messages and no tools; `autoTitle` is stored and
+  `updatedAt` does not move.
+- AC-862 MET -- the listing, `find`, search and the live header show `autoTitle`;
+  a scheduled run's `origin.title` still wins.
+- AC-863 MET -- an already titled chat, a guest chat, a scheduled run and a chat
+  with no user text are never sent to the model.
+- AC-864 MET -- `{type:"chat_titled", chat, title}` is broadcast after the write.
+- AC-865 MET -- a failed or empty answer stores nothing and logs the chat id and
+  the reason; the turn is unaffected.
+- AC-866 MET -- a rewind's snapshot keeps `autoTitle`; a truncated chat with no
+  assistant message left loses it.
+
+**Open a project's folder -- AC-870..AC-874**
+(owner request 2026-11-06; `docs/open-folder.md`; `test/test_open_folder.py`.)
+- AC-870 MET -- `POST /api/project/{id}/open` opens the row's own path through
+  the platform opener (`os.startfile` / `open`) and answers `{opened, app}`.
+- AC-871 MET -- an unknown id is 404 and a row whose folder is gone is 400; the
+  opener is never called for either.
+- AC-872 MET -- an opener failure is 502 naming the reason.
+- AC-873 MET -- a paired DEVICE is refused (`OWNER_ONLY`); nothing is opened.
+- AC-874 MET -- the shortcuts answers carry `folder_app`; the project menu offers
+  "Open in <folder_app>" and "Copy path".
+
+**Command palette, Ctrl+K -- AC-880..AC-895**
+(owner request 2026-11-10; `docs/command-palette.md`;
+`test/test_command_palette_page.py`; browser: `test/manual/e2e_scenarios.py`
+section P, 14 checks.)
+- AC-880 MET -- Ctrl+K / Cmd+K toggles it, from the composer too; the browser's
+  own Ctrl+K never fires.
+- AC-881 MET -- refused over settings or another open dialog.
+- AC-882 MET -- Escape closes it alone (`modal()`); no stop, the draft stays.
+- AC-883 MET -- an empty query lists recent chats (not the one on screen);
+  Ctrl+K, Enter reopens the last one.
+- AC-884 MET -- a query asks `GET /api/chats?q=`, debounced and
+  sequence-guarded, drawn as served.
+- AC-885..AC-887 MET -- recipes from the Library; Enter is the slash picker's
+  `loadRecipe`, Shift+Enter the Library's Run; a blank opens the values dialog.
+- AC-888 MET -- "Save message as recipe" opens the editor with the draft.
+- AC-889 MET -- project offers through `openTerminal` / `openFolder` /
+  the gated New chat.
+- AC-890 MET -- each action calls its own button's function (`paletteActions`).
+- AC-891 MET -- "Search settings for X" is `settings.searchFor`; no setting named.
+- AC-892 MET -- a group with a label match is drawn first.
+- AC-893 MET -- "Nothing matched" once every source answered; a failed chat
+  search says so instead.
+- AC-894 MET -- the Keyboard shortcuts sheet and the guide table name it.
+- AC-895 MET -- the Search row opens it; the sidebar no longer filters
+  (supersedes AC-188).
+
+**Several agents in one project -- AC-564..AC-567, AC-574**
+(owner 2026-11-20; `docs/parallel-same-project.md` section 0a;
+`test/test_parallel_same_project.py`, four guards mutation-checked.)
+- AC-564 MET -- `project_agent_limit` defaults to 4 (1..10); saved values kept.
+- AC-565 MET -- a new chat in a project starts with no question while it has
+  room; when the daemon says `full`, a notice says so and no chat is created.
+- AC-566 MET -- each project row carries `running`, `limit`, `full`; the
+  project line shows "2 of 4".
+- AC-567 MET (amended) -- nothing stops an agent to make room: the
+  confirm-to-stop and `POST /api/project/{id}/stop` are removed.
+- AC-574 MET -- with another agent mid-turn in the folder, the prompt carries
+  the shared-folder line (`dialogue.shared_folder_note`); otherwise unchanged.
+- AC-568 holds as built (D1=A evicts only an idle child at the limit).
+  AC-569 overturned by the owner: a run takes any free slot beside the
+  owner's agent. AC-570..AC-573 (worktree per chat) and AC-575 not built.
+
+**Live translator v1 -- AC-824..AC-847**
+
+(2026-11-25: MET = scoped tests plus a headless walk on a scratch daemon with the real engine (b43c578, a4f6f9e). PARTLY MET, phone owed: AC-839 latency, AC-840 the desk mic and speakers, AC-843 the detector on a real microphone, AC-845 talk-over echo, AC-847 reduced motion and an iPhone look.)
+(owner approval 2026-11-24; `docs/live-translator.md` section 18, build
+contracts 18.6; tests planned in 18.4 and 18.6.9. AC-848..AC-851 reserved
+for listen-only captions. Replaces the first proposal's AC-824..AC-841.)
+- AC-824 MET -- Settings has a Translator group; `translator_enabled`
+  is false by default; while false no translator entry shows and a
+  translator birth is 409.
+- AC-825 MET -- `translator_where` is `desk` by default; `device` makes
+  the page translate.
+- AC-826 MET -- with it on, the page shows a Translator entry that
+  opens the translator view and starts a translator chat in the current
+  project.
+- AC-827 MET -- English speech is spoken back in Portuguese and
+  Portuguese in English, each with `_voice_for(target)`; both lines are in
+  the view and the record.
+- AC-828 MET -- no utterance in a translator chat reaches the brain or
+  a tool, including one that names Butler or a tool.
+- AC-829 MET -- an utterance the text detector abstains on (floor
+  0.70) is taken as the other language than the previous phrase.
+- AC-830 MET -- the microphone re-arms after success, synthesis
+  failure, engine failure and cancel.
+- AC-831 MET -- a side button forces the language of the next phrase
+  only.
+- AC-832 MET -- redo re-translates the last phrase in the other
+  direction and replaces its line.
+- AC-833 MET -- the close button ends the session; a wake word
+  followed by "stop translating" or "parar traducao" (case and accents
+  ignored) ends it; a wake followed by anything else is translated and the
+  session continues.
+- AC-834 MET -- a translator chat is listed, searchable and deletable
+  like any chat; memory learns from it only when `translator_memory` is on
+  or the chat was opted in.
+- AC-835 MET -- typed text in the translator view is translated and
+  shown, not spoken.
+- AC-836 MET -- with captions on, the live line shows the translation
+  while the person speaks; a committed sentence is translated once and
+  stays.
+- AC-837 MET -- an engine failure shows and speaks a short failure
+  line and the session keeps listening; no other engine is tried.
+- AC-838 MET -- a one-sentence input answered with one sentence
+  repeated keeps one copy.
+- AC-839 PARTLY MET -- median end of speech to first translated audio on the
+  phone is under 2 s [TARGET, measured on the build].
+- AC-840 PARTLY MET -- the desk scene uses the same path with the desk mic
+  and speakers.
+- AC-841 MET -- the help table names the translator (BH-3).
+- AC-842 MET -- device mode: the page computes the translation; a page
+  that cannot load the engine says so and nothing is translated on the desk
+  instead.
+- AC-843 PARTLY MET -- in the translator view, speech starts a capture with
+  no wake word; `translator_pause` sets the silence before a phrase ends.
+- AC-844 MET -- a phrase resumed within 1500 ms and before the voice
+  starts is translated together with the previous one.
+- AC-845 PARTLY MET -- with `translator_talk_over` on, speech over the voice
+  stops it and starts a new phrase; off, the mic is gated while the voice
+  plays.
+- AC-846 MET -- flip view shows the other person's language upright to
+  them.
+- AC-847 PARTLY MET -- the view follows the visual language in both styles,
+  light and dark, reduced motion, at 390 and 1440 px (screenshots).
 
 ### Phase 2 -- modes and workers
 
@@ -2599,7 +2733,10 @@ satellite -> daemon
                                                   # owned (e2e audit 2026-09-26)
   {type:"typed", text, corrects?}                 # the owner TYPED a question;
                                                   # `corrects` names a turn THIS
-                                                  # socket was told about (AC-97)
+                                                  # socket was told about (AC-97).
+                                                  # In a translator chat it is
+                                                  # translated and shown, never
+                                                  # spoken (AC-835)
   {type:"showing", chat}                          # which conversation is on
                                                   # THIS device's screen, or
                                                   # null for none (AC-238,
@@ -2619,6 +2756,36 @@ satellite -> daemon
                                                   # it (docs/automations.md
                                                   # AC-470)
   {type:"pong", ts_ms}
+  {type:"translator_speech", chat, score, ts_ms}  # the translator view's
+                                                  # speech detector fired
+                                                  # (docs/live-translator.md
+                                                  # 18.6.4, AC-843): answered
+                                                  # like a wake fire, with
+                                                  # capture_start or a
+                                                  # wake_reject (18.6.6 state
+                                                  # table); then the ordinary
+                                                  # preroll and PCM, lookback =
+                                                  # ring bytes before (fire
+                                                  # point - detector
+                                                  # min_speech_ms)
+  {type:"translator_side", chat, lang}            # "en"|"pt"|null: the NEXT
+                                                  # phrase's source language
+                                                  # only (AC-831)
+  {type:"translator_redo", chat, msg}             # re-translate the LAST
+                                                  # translation (`msg`) the
+                                                  # other way (AC-832); any
+                                                  # other id is an error frame
+  {type:"translator_exit", chat}                  # the close button (AC-833):
+                                                  # a turn in flight there
+                                                  # ends, then the session
+  {type:"translate_result", rid, text|error}      # device mode: the page's
+                                                  # answer to one
+                                                  # translate_request (AC-842);
+                                                  # `error` is said as the
+                                                  # failure line. An ended rid
+                                                  # is dropped with one log
+                                                  # line, an unknown one is an
+                                                  # error frame
   binary: mic PCM -- the pre-roll flush first (length declared by the
           preroll header), then live frames; both only between
           capture_start and final/reset
@@ -2631,6 +2798,8 @@ daemon -> satellite
                  device_id, turn_mode, capture_ceiling_ms,
                  wake:{words:[{id, phrase, url}],
                        threshold, cooldown_ms},
+                 translator:{on, problem, where, state, state_text, pair,
+                             listen_while_speaking, detector, engine},
                  chat}                            # `chat` is the conversation
                                                   # this device's next word
                                                   # would go to (AC-246), "" if
@@ -2646,14 +2815,30 @@ daemon -> satellite
                                                   # `wake` is what the detector
                                                   # loads: the words not off,
                                                   # in catalogue order, `url`
-                                                  # page-relative (AC-805)
+                                                  # page-relative (AC-805).
+                                                  # `translator` is the live
+                                                  # translator's served block
+                                                  # (docs/live-translator.md
+                                                  # 18.6.2): `on` is the
+                                                  # setting, a brain that keeps
+                                                  # conversations and no static
+                                                  # `problem`; the engine's
+                                                  # health is `state`/
+                                                  # `state_text` and never
+                                                  # turns it off; `detector`
+                                                  # is the view's speech
+                                                  # detector, `engine` the
+                                                  # device-mode bundle or null
   {type:"capture_start", turn, chat}              # you won arbitration; `chat`
                                                   # names the conversation this
                                                   # spoken turn is in (AC-246)
   {type:"wake_reject", reason}                   # lost_arbitration|unknown_word|
                                                   # word_off|new_failed (a `new`
                                                   # word whose birth was refused;
-                                                  # no turn minted, AC-807)
+                                                  # no turn minted, AC-807);
+                                                  # a translator_speech also
+                                                  # not_translator|speaking|busy
+                                                  # (live-translator.md 18.6.6)
   {type:"partial", committed, tentative, turn}
   {type:"closing", turn}                          # ONCE per pause (AC-6c)
   {type:"final", text, turn, reason, lang, corrects, timings:{first_partial_ms, finalize_ms}}
@@ -2773,6 +2958,55 @@ daemon -> satellite
                                                   # the conversation on
                                                   # screen; a reload draws it
                                                   # from the record
+  {type:"chat_titled", chat, title}             # BROADCAST: a model wrote
+                                                  # `chat`'s title
+                                                  # (docs/chat-titles.md TT-6,
+                                                  # AC-864); a hint to re-read
+                                                  # GET /api/chats
+  {type:"translation", turn, chat, msg, orig_msg, original, text, src, tgt,
+                       redoes}                    # one finished translator
+                                                  # pair, sent when the record
+                                                  # is written (live-translator
+                                                  # .md 18.6.4); `redoes` is the
+                                                  # translation a redo replaces,
+                                                  # else null. No `reply` frame
+                                                  # for a translation
+  {type:"translator_caption", turn, chat, fixed, live, src, tgt}
+                                                  # the live line while the
+                                                  # person speaks (AC-836):
+                                                  # `fixed` the committed
+                                                  # sentences, translated once;
+                                                  # `live` the rest; src/tgt ""
+                                                  # until known
+  {type:"translator_failed", turn, chat, stage, message}
+                                                  # stage engine|device: the
+                                                  # failure line, also said
+                                                  # (AC-837); stage speech: the
+                                                  # pair was shown and its
+                                                  # voice failed
+  {type:"translate_request", turn, chat, rid, text, src, tgt, purpose}
+                                                  # device mode (AC-842): the
+                                                  # page translates `text`;
+                                                  # purpose final|caption|typed|
+                                                  # redo; answered by
+                                                  # translate_result within
+                                                  # 10 s (caption 3 s)
+  {type:"translator_state", chat, next}           # BROADCAST: the forced side
+                                                  # for the next phrase, "en"|
+                                                  # "pt"|null (AC-831)
+  {type:"translator_ended", chat, why}            # BROADCAST: closed|spoken;
+                                                  # every page showing `chat`
+                                                  # leaves the view and runs
+                                                  # its ordinary loadSession
+  {type:"translator", on, problem, where, state, state_text, pair,
+                      listen_while_speaking, detector, engine}
+                                                  # BROADCAST when
+                                                  # translator_enabled,
+                                                  # translator_where,
+                                                  # translator_talk_over,
+                                                  # brain_mode or the engine's
+                                                  # state changes: the shape of
+                                                  # `ready.translator`
   {type:"error", message}                         # loud, never swallowed
   {type:"announce", turn, text, chat}             # a line nobody asked for,
                                                   # to the DESK only (socket
@@ -5055,6 +5289,53 @@ half fixed, and one was withdrawn after acting on it made things worse.
   one held session each end with the phrase. That is why the spike could not
   reproduce the owner's failure and the trace had to -- clean audio never
   leaves a suffix uncommitted.
+- **D-42 A TURN THAT ENDED NORMALLY NEVER CLOSED ITS RECOGNIZER SESSION.**
+  Found 2026-11-08 on the Mac mini: 5.1 GB RSS and 16.5 GB of swap after 37 h
+  and 131 normally ended turns, until the machine thrashed (Pocket's prompt
+  took 22,356 ms). `TurnPipeline._end_turn` finalized (or reset) the session
+  and `Hub._rearm` dropped the pipeline; only `abandon()` called `close()`.
+  In `stt_engine` an unclosed session keeps its worker thread blocked on its
+  queue, and that thread keeps the native transcribe.cpp session alive.
+  [MEASURED-SPIKE] per unclosed turn: about 57 MB footprint on Metal (Mac),
+  about 210 MB commit on the desk, one thread each; flat once closed.
+  **THE RULE: a pipeline closes the session it opened when its turn ends** --
+  in `_finalize_blocking` after `finalize` returns, and on the discard path.
+  Never in `run()`'s `finally`: a `capture_end_hint` ends the turn on another
+  task, and the run loop could close the session before `finalize` is called.
+  Witness: `test_asr_session_lifetime.py` (five end paths, three turns each).
+  D-13 executed 2026-11-08: red on four paths before the fix (barge-in, which
+  already closed, green); removing the discard-path close reddened
+  `end_by_source_lost` alone.
+- **D-43 A HARNESS TURN THAT COULD NOT START SAID ONLY "THE HARNESS COULD NOT
+  FINISH THAT ONE", OR NOTHING.** Found 2026-11-17 on the Mac mini, two causes
+  in one morning. (1) The chat's project folder was on a network share that was
+  not mounted: the child died on `FileNotFoundError` and the owner heard the
+  generic line three times, asking "what does that mean?". (2) The model server
+  (pi provider `zen_bridge`) was down; a closed port on that host does not
+  refuse, the connect hangs [MEASURED 2026-11-17: curl timed out, no refusal],
+  so the turn sat on "Working on it." until she gave up.
+  **THE FIX: `_Host.plan()` runs `_preflight` first, before the reuse check
+  (a held child is checked too, the share or server can go between turns) and
+  before the project claim.** A folder that is not a directory raises
+  `FolderMissing` ("I cannot reach the folder {name}. Is its drive
+  connected?"); a model `provider/model` whose provider is in pi's registry
+  and whose baseUrl host does not accept a TCP connect within
+  `MODEL_SERVER_CONNECT_S` (3 s, CHOSEN) raises `ModelServerSilent` ("The model
+  server {provider} is not answering."). `turn()` ends both through
+  `_give_up(line=...)`: spoken, recorded, outcome error, no spawn, translated
+  through `dialogue.LINES`. No model, no provider prefix or a provider not in
+  the registry is "not applicable" and passes. Nothing blocks the loop: `is_dir`
+  and the registry read run in a thread, the connect is async (D-1). The raw
+  stderr of every other failure still goes only to the log.
+  Witnesses: `test_brain_harness.py::test_a_missing_project_folder_is_named_
+  and_no_child_is_spawned`, `::test_a_silent_model_server_is_named_and_no_
+  child_is_spawned`, `::test_a_connect_that_hangs_is_given_up_on_the_deadline`,
+  `::test_a_held_child_is_still_checked_when_the_server_dies`,
+  `::test_a_model_server_that_answers_lets_the_turn_run`,
+  `::test_a_model_with_no_known_provider_skips_the_check`,
+  `::test_the_folder_sentence_is_said_in_the_turns_language`.
+  Not covered: a server that accepts the connect and then hangs, or answers
+  errors, is still the idle deadline's (D-34).
 
 ---
 

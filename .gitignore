@@ -10,11 +10,18 @@ package-lock.json
 # Third-party model binaries (1.4 GB). Fetch instructions in README.md.
 models/*.gguf
 models/*.onnx
+# The live translator's Bergamot engine and models (~80 MB):
+# python -X utf8 scripts/fetch-bergamot.py (its device-mode copy lands in
+# web/vendor/bergamot/, ignored below with web/vendor/).
+models/bergamot/
 # openWakeWord's pre-trained models (CC BY-NC-SA 4.0): fetched by
 # scripts/fetch-models.py, never committed to the public copy.
 web/models/hey_jarvis_v0.1.onnx
 web/models/melspectrogram.onnx
 web/models/embedding_model.onnx
+# Silero VAD v5 (MIT, third-party): fetched by scripts/fetch-models.py, never
+# committed to the public copy.
+web/models/silero_vad_v5.onnx
 
 # Pinned onnxruntime-web 1.18 wasm (~20 MB). Fetch instructions in README.md.
 web/ort18/*.wasm

@@ -81,6 +81,10 @@ excerpt is whitespace-collapsed and bounded in characters. FAILS BY: a row
 appearing with nothing on it explaining why -- the same class of failure as a
 control that reports a success it did not have (AC-7b).
 
+**SUPERSEDED 2026-11-10 by `docs/command-palette.md` AC-895:** the sidebar's
+Search row opens the command palette and the sidebar no longer filters.
+AC-185..AC-187 (the daemon's `?q=`) are unchanged; the palette asks them.
+
 **AC-188 The search bar is AC-85's control, in the sidebar.** It filters the
 conversation list, the day headings collapse when they empty, a query that
 matches nothing SAYS so rather than leaving a blank column, and the filter

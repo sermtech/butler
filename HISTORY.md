@@ -1,6 +1,6 @@
 # Butler history
 
-This repository was squashed for publication. The private development history had 439 commits, from 2026-08-16 to 2026-10-30, adding 320944 lines and removing 47358 (sum of per-commit insertions and deletions). Roughly 378 distinct acceptance criteria (AC-n identifiers) appear in plan.md. The dates and subjects below are the only part of that history kept; author names and emails are not included.
+This repository was squashed for publication. The private development history had 477 commits, from 2026-08-16 to 2026-12-01, adding 342396 lines and removing 49246 (sum of per-commit insertions and deletions). Roughly 441 distinct acceptance criteria (AC-n identifiers) appear in plan.md. The dates and subjects below are the only part of that history kept; author names and emails are not included.
 
 ## Commits (oldest first)
 
@@ -443,3 +443,41 @@ This repository was squashed for publication. The private development history ha
 - 2026-10-30  docs(memory): Mac mini on Pocket TTS (English); one update procedure for every machine
 - 2026-10-30  docs(memory): laptop on master via install.py; Mac voice is en_eve
 - 2026-10-30  docs(memory): desk speaking speed set to 1.0 for Pocket TTS
+- 2026-10-30  docs(memory): release drift check (--status, Source-Commit stamps)
+- 2026-11-06  docs(translator): live translator spec and spike plan (PROPOSAL, AC-824..AC-851)
+- 2026-11-06  docs(translator): spike S1-S4 results on the desk; three spike scripts
+- 2026-11-06  test(translator): try-it app for the spike (phone S5/S6 runs)
+- 2026-11-06  test(translator): voices in the try-it app; prior-art research in the spec
+- 2026-11-06  test(translator): try-it app v2 with every suggestion; audio language ID S4b
+- 2026-11-06  test(translator): turn-taking options 1-7 for mid-sentence pauses; S7
+- 2026-11-06  test(translator): translate sentences while they speak; full-context revision
+- 2026-11-06  fix(translator): one recognizer queue; finish and translate split
+- 2026-11-06  fix(translator): bound every join; split a reply in the other language
+- 2026-11-06  feat(translator): the live caption is the translation (hybrid default)
+- 2026-11-06  feat: smart chat titles and open a project's folder (AC-860..AC-874)
+- 2026-11-06  docs(memory): laptop and Mac mini at 96e3219; titles walked with a real router
+- 2026-11-06  feat(titles): chat titles are written by a model by default (owner 2026-11-06)
+- 2026-11-08  fix(pipeline): a turn closes its recognizer session when it ends (D-42)
+- 2026-11-08  docs(memory): Mac mini at ba33c85 with the D-42 leak fix
+- 2026-11-08  docs(memory): laptop at c12cb5f with the D-42 leak fix
+- 2026-11-08  test/AGENTS.md: scoped command first, full suite marked gate-only
+- 2026-11-10  feat(palette): Ctrl+K command palette over chats, recipes, projects and actions (AC-880..AC-895)
+- 2026-11-10  docs(memory): Mac mini at 6e9ed4e with the command palette; laptop offline, not synced
+- 2026-11-17  fix(harness): name a missing project folder or a silent model server (D-43)
+- 2026-11-20  feat(projects): several agents in one project, no stop-to-start (AC-564..AC-567, AC-574)
+- 2026-11-24  fix(translator spike): Silero uses the page's audio context so iOS hears the mic
+- 2026-11-24  spike(translator): offline engine bake-off; Bergamot wins (live-translator.md 17)
+- 2026-11-24  spike(translator): Bergamot is the app's default engine (offline, live-translator.md 17)
+- 2026-11-24  docs(translator): v1 approved (AC-824..AC-847) with frozen build contracts (live-translator.md 18)
+- 2026-11-24  feat(translator): step-0 shims: settings group, chat origin, engine helpers (AC-824, AC-825, AC-829, AC-838)
+- 2026-11-24  docs(translator): contract change log after step 0 (18.6.12)
+- 2026-11-24  feat(translator): daemon side of v1: Bergamot engine, translator chats, turn path (AC-824..AC-845 daemon halves)
+- 2026-11-24  mocks(translator): three screen variants for the owner's pick (AC-846, AC-847 look only)
+- 2026-11-24  docs(translator): owner picked mock A; web/vad.js interface frozen for the page wave
+- 2026-11-24  feat(translator): the translator screen (mock A), speech detector and device mode (AC-826, AC-831..AC-847 page halves)
+- 2026-11-24  docs(translator): AC-824..AC-847 status after the build; phone checks owed
+- 2026-11-25  refactor(translator): simplify without behaviour change (code-simplifier)
+- 2026-11-25  test(translator): probe freezes the daemon only while the page listens; two probe flaws fixed
+- 2026-11-25  perf(page): visualiser reads canvas sizes from a ResizeObserver and writes the glow only on change
+- 2026-12-01  docs(memory): laptop and Mac mini at 3d9905c; Mac mini launcher done as a Chrome app window
+- 2026-12-01  docs(readme): list the Silero VAD model and its license; ignore it like the other fetched models

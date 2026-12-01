@@ -143,15 +143,21 @@ def test_new_automations_are_silent_and_old_ones_upgrade_with_silence_off(
 async def test_the_agent_is_told_about_the_sentinel_only_when_silence_is_on(
         tmp_path, monkeypatch):
     hub, _row, a = _setup(tmp_path, monkeypatch, channels=())
-    fake = ports.build(ports.HARNESSES, "fake")
-    hub.brain.host._harness_for = lambda _chat=None: fake
+    # One fake PER SPAWN (test/AGENTS.md): the first run's child is still
+    # held when the second starts beside it.
+    fakes = []
+
+    def mint(_chat=None):
+        fakes.append(ports.build(ports.HARNESSES, "fake"))
+        return fakes[-1]
+    hub.brain.host._harness_for = mint
     await _run(hub, a)
-    assert fake.prompts[-1].endswith("\n\n" + au.SILENCE_FOOTER)
-    assert fake.prompts[-1].startswith("Review.")
+    assert fakes[-1].prompts[-1].endswith("\n\n" + au.SILENCE_FOOTER)
+    assert fakes[-1].prompts[-1].startswith("Review.")
     hub.automations.save({"id": a["id"], "silence": False},
                          hub.scheduler.clock())
     await _run(hub, a)
-    assert au.SILENCE_FOOTER not in fake.prompts[-1]
+    assert au.SILENCE_FOOTER not in fakes[-1].prompts[-1]
 
 
 # --------------------------------------------------------------------------- #

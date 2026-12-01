@@ -198,16 +198,17 @@ def test_the_slash_picker_is_the_exports_popover(library):
 
 # -- 3. confirms: the one overlay shape, modal, Escape taken whole ----------- #
 
-def test_the_stop_confirm_is_a_modal_sheet(markup, app):
-    dlg = re.search(r'<dialog\b[^>]*\bid="stopConfirm"[^>]*>', markup)
+def test_the_project_full_notice_is_a_modal_sheet(markup, app):
+    """docs/parallel-same-project.md AC-565: the old stop confirm became a
+    notice that stops nothing."""
+    dlg = re.search(r'<dialog\b[^>]*\bid="fullNotice"[^>]*>', markup)
     assert dlg and "sheet confirm" in dlg.group(0), (
-        "the stop-the-agent confirm is not a dialog.sheet.confirm (AC-706)")
-    assert 'id="stopConfirmScrim"' not in markup, "the old scrim survives"
-    assert "Stop the running agent?" in _element(markup, "stopConfirm")
-    assert ">Stop and start new chat<" in _element(markup, "stopConfirm")
-    ask = _fn_body(app, "askStopConfirm")
-    assert "showModal()" in ask
-    assert "stopConfirmCancel" in ask
+        "the project-full notice is not a dialog.sheet.confirm (AC-706)")
+    assert 'id="stopConfirm"' not in markup, "the old stop confirm survives"
+    assert "This project is full" in _element(markup, "fullNotice")
+    show = _fn_body(app, "showFullNotice")
+    assert "showModal()" in show
+    assert "fullNoticeOk" in show
 
 
 def test_the_chat_delete_arms_with_its_word_in_warn(app, css):

@@ -1,7 +1,8 @@
-# Several agents in one project (PROPOSAL)
+# Several agents in one project (PART BUILT 2026-11-20)
 
-Written 2026-10-08 against HEAD `8dbb1a4`. Nothing here is accepted:
-AC-564..AC-585 are RESERVED for this spec. Spec-local decision ids are PS-n.
+Written 2026-10-08 against HEAD `8dbb1a4`. AC-564..AC-567 and AC-574 are
+promoted and BUILT (`plan.md`); the rest stay proposals. AC-564..AC-585 are
+reserved for this spec. Spec-local decision ids are PS-n.
 Evidence: `.references/parallel-same-project-map.md` (every place the
 one-per-project rule is enforced, with path:line). Provenance tags as
 `docs/proactive.md`.
@@ -15,7 +16,18 @@ one-per-project rule is enforced, with path:line). Provenance tags as
 - This reopens `docs/filing-and-pacing.md` 8's "only allow 1 per project for
   now", which already said "raising it later should be a NUMBER".
 
-## 1. What exists [READ, map sections 1-5]
+## 0a. The owner's decisions (2026-11-20) [OWNER]
+
+- Build the gate, row count, default 4 and the shared-folder line (S1, S3).
+  The worktree option (S4, AC-570..AC-573) is not built.
+- A full project REFUSES a new chat with a notice; nothing is stopped. This
+  replaces PS-7.1's confirm and PS-7.2: the project stop route is removed.
+- Automations take any free slot, beside the owner's agent (overturns
+  PS-7.5 and AC-569). A run sees the same shared-folder line.
+- PS-6's line names a COUNT of agents mid-turn, not chat titles; an idle held
+  agent is not counted.
+
+## 1. What exists [READ, map sections 1-5; as of 2026-10-08]
 
 - The rule is ALREADY a number: setting `project_agent_limit` (1..10,
   default 1, `daemon/settings.py`). `_Host._enforce_project_limit` and

@@ -90,6 +90,10 @@ OWNER_ONLY = frozenset({
     ("DELETE", "/api/terminals/{tid}"),
     ("GET", "/ws/terminal/{tid}"),
     ("HEAD", "/ws/terminal/{tid}"),
+    # docs/open-folder.md OF-4 (AC-873): a window on the owner's screen.
+    ("POST", "/api/project/{id}/open"),
+    # docs/live-translator.md 18.6.3: a translator chat into memory.
+    ("POST", "/api/chats/{cid}/memory"),
 })
 #: RA-11: settings only the owner may change.
 OWNER_KEYS = frozenset({"lan_access", "tailscale_owners",

@@ -482,12 +482,30 @@ def page_error_text(page):
 # A -- first run: can somebody who has never used this do anything?
 # --------------------------------------------------------------------------- #
 def open_search(page):
-    """The sidebar's Search row becomes the field when pressed (lantern-ui
-    section 4); the field is the same `#chatSearch` and the matching the
-    daemon's `?q=` (AC-188)."""
-    if not page.is_visible("#chatSearch"):
-        page.click("#searchRow")
-        page.wait_for_timeout(200)
+    """The sidebar's Search row opens the command palette; the matching is
+    the daemon's `?q=` (docs/command-palette.md AC-884, AC-895)."""
+    if page.is_visible("#palInput"):
+        return
+    # A shut phone drawer is off-canvas by transform, which still counts as
+    # "visible"; the page's own flag says whether it is open.
+    phone = page.evaluate("() => matchMedia('(max-width: 900px)').matches")
+    if phone and page.evaluate("() => document.documentElement.dataset.drawer") != "open":
+        page.click("#burger")
+        page.wait_for_timeout(400)
+    page.click("#searchRow")
+    page.wait_for_timeout(200)
+
+
+def palette_chats(page):
+    """The palette's Chats rows: [title, note, side] each."""
+    return page.evaluate("""() => {
+      const g = [...document.querySelectorAll('#palList .palgroup')]
+        .find(x => (x.querySelector('.palhead')||{}).textContent === 'Chats');
+      return g ? [...g.querySelectorAll('.palopt')].map(o => [
+        (o.querySelector('.pl')||{}).textContent || '',
+        (o.querySelector('.pn')||{}).textContent || '',
+        (o.querySelector('.ps')||{}).textContent || '']) : [];
+    }""")
 
 
 def section_a(page, box):
@@ -810,16 +828,14 @@ def section_e(page, box):
        len(rows) >= 1, f"{len(rows)} row(s): {rows[:3]}")
 
     open_search(page)
-    page.fill("#chatSearch", marker)
+    page.fill("#palInput", marker)
     page.wait_for_timeout(3000)
-    hits = page.evaluate(
-        "() => [...document.querySelectorAll('#chatList .chatrow')]"
-        ".map(r => (r.innerText||'').trim().replace(/\\s+/g,' ').slice(0,90))")
+    hits = [" ".join(h) for h in palette_chats(page)]
     ok("E", "E3", "searching finds a conversation by what was SAID in it",
        len(hits) >= 1 and any("pineapple" in h.lower() for h in hits),
        f"{len(hits)} hit(s) for {marker!r}: {hits[:2]}")
-    page.fill("#chatSearch", "")
-    page.wait_for_timeout(2000)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(500)
 
     # NOT the first row. After New chat the newest row IS the live, empty
     # conversation, so clicking it correctly renders nothing -- and the first
@@ -1785,16 +1801,14 @@ def section_l(page, box):
     # SEARCH IS GLOBAL, and a result names its project.
     send_typed(page, box["wire"], "the scratch marker is walnut harbour")
     open_search(page)
-    page.fill("#chatSearch", "walnut harbour")
+    page.fill("#palInput", "walnut harbour")
     page.wait_for_timeout(2500)
-    found = page.evaluate("""() => [...document.querySelectorAll(
-      '#chatList .chatrow')].map(r => (r.querySelector('.proj') || {})
-      .textContent || '')""")
+    found = [side for _t, _n, side in palette_chats(page)]
     ok("L", "L8", "a search is global and each result names its project",
-       found and all(found) and "Scratch" in found,
+       found and all(found) and any("Scratch" in f for f in found),
        f"{len(found)} result(s), projects {found}")
-    page.fill("#chatSearch", "")
-    page.wait_for_timeout(1500)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(500)
 
     # "GO TO X" NAVIGATES (AC-290): typed here, which is the same `_on_final`
     # a spoken one reaches. It opens the project's newest conversation -- the
@@ -2058,6 +2072,185 @@ def section_j(page, box):
 
 
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# P -- the command palette, Ctrl+K (docs/command-palette.md AC-880..AC-895)
+# --------------------------------------------------------------------------- #
+def palette_open(page):
+    return page.is_visible("#palInput")
+
+
+def palette_type(page, text, wait_ms=1200):
+    page.fill("#palInput", text)
+    page.wait_for_timeout(wait_ms)
+
+
+def palette_labels(page):
+    return page.evaluate("""() => [...document.querySelectorAll('#palList .palopt')]
+      .map(o => (o.querySelector('.pl')||{}).textContent || '')""")
+
+
+def section_p(page, box):
+    print("\n=== P. COMMAND PALETTE -- Ctrl+K: chats, recipes, actions ===")
+    d, wire = box["daemon"], box["wire"]
+    page.keyboard.press("Escape")
+    page.click("#input")
+
+    # P1: the key opens and shuts it (AC-880).
+    page.keyboard.press("Control+k")
+    page.wait_for_timeout(300)
+    focused = page.evaluate("() => document.activeElement && document.activeElement.id")
+    ok("P", "P1", "Ctrl+K opens the palette with the cursor in its box",
+       palette_open(page) and focused == "palInput", f"focus on {focused!r}")
+    page.keyboard.press("Control+k")
+    page.wait_for_timeout(300)
+    ok("P", "P1b", "Ctrl+K again closes it", not palette_open(page),
+       f"open={palette_open(page)}")
+
+    # P2: Ctrl+K then Enter goes back to the last chat (AC-883).
+    marker = "quokka saxophone"
+    send_typed(page, wire, f"note the words {marker}")
+    page.wait_for_timeout(1200)
+    page.click("#newChat")
+    page.wait_for_timeout(2500)
+    before = len(turns(page))
+    page.keyboard.press("Control+k")
+    page.wait_for_timeout(600)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(2500)
+    back = " ".join(u for u, _b in turns(page))
+    ok("P", "P2", "Ctrl+K, Enter reopens the chat used last",
+       before == 0 and marker in back, f"{before} turn(s) in the new chat; "
+       f"after Enter the transcript holds {back[:80]!r}")
+
+    # P3: a chat is found by what was said in it (AC-884).
+    page.keyboard.press("Control+k")
+    palette_type(page, "saxophone")
+    hits = palette_chats(page)
+    ok("P", "P3", "the palette finds a chat by its content",
+       any(marker in " ".join(h).lower() for h in hits), f"{hits[:2]}")
+
+    # P4: nothing matched is said (AC-893).
+    palette_type(page, "zzqqxx-nothing")
+    said = page.is_visible("#palList .palnone")
+    ok("P", "P4", "a query matching nothing says Nothing matched", said,
+       f"palnone visible={said}; rows {palette_labels(page)}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+
+    # P5: Escape keeps the draft and closes only the palette (AC-882).
+    page.fill("#input", "a draft that must survive")
+    page.keyboard.press("Control+k")
+    page.wait_for_timeout(300)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    draft = page.input_value("#input")
+    ok("P", "P5", "Escape closes the palette and keeps the draft",
+       not palette_open(page) and draft == "a draft that must survive",
+       f"open={palette_open(page)}, draft={draft!r}")
+
+    # P6: Save message as recipe opens the editor with the draft (AC-888).
+    page.keyboard.press("Control+k")
+    palette_type(page, "save message", 500)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(600)
+    prompt = (page.input_value("#recipePrompt")
+              if page.is_visible("#recipePrompt") else None)
+    ok("P", "P6", "Save message as recipe opens the editor holding the draft",
+       prompt == "a draft that must survive", f"editor prompt {prompt!r}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    page.fill("#input", "")
+
+    # P7: Enter LOADS a recipe and sends nothing (AC-886).
+    d.post("/api/recipes", {"name": "palette walk", "project": "global",
+                            "prompt": "Summarise the palette walk in one line."})
+    d.post("/api/recipes", {"name": "palette topic", "project": "global",
+                            "prompt": "Explain {topic} briefly."})
+    before = len(turns(page))
+    page.keyboard.press("Control+k")
+    palette_type(page, "palette walk")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1200)
+    box_text = page.input_value("#input")
+    ok("P", "P7", "Enter on a recipe puts it in the box and sends nothing",
+       box_text == "Summarise the palette walk in one line."
+       and len(turns(page)) == before,
+       f"box {box_text!r}; turns {before} -> {len(turns(page))}")
+    page.fill("#input", "")
+
+    # P8: a recipe with a value to fill opens the values dialog (AC-887).
+    page.keyboard.press("Control+k")
+    palette_type(page, "palette topic")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1000)
+    asked = page.is_visible("#recipeRunDlg")
+    ok("P", "P8", "a recipe with a blank opens the values dialog", asked,
+       f"values dialog open={asked}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+
+    # P9: an action runs its own button's function (AC-890), and Ctrl+K
+    # does nothing over a modal (AC-881).
+    page.keyboard.press("Control+k")
+    palette_type(page, "keyboard shortcuts", 500)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(600)
+    keys = page.is_visible("#keysSheet")
+    page.keyboard.press("Control+k")
+    page.wait_for_timeout(300)
+    ok("P", "P9", "the Keyboard shortcuts action opens that sheet; Ctrl+K "
+                  "over it does nothing",
+       keys and not palette_open(page),
+       f"keys sheet={keys}, palette={palette_open(page)}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+
+    # P10: settings are a hand-off to the sheet's own search (AC-891).
+    page.keyboard.press("Control+k")
+    palette_type(page, "voice", 500)
+    labels = palette_labels(page)
+    for _ in range(len(labels) - 1):
+        page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1000)
+    query = page.input_value("#setSearch") if page.is_visible("#setSearch") else None
+    last = labels[-1] if labels else None
+    ok("P", "P10", "Search settings for X opens settings with X searched",
+       bool(last) and last.startswith("Search settings for") and query == "voice",
+       f"last row {last!r}; settings search {query!r}")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(400)
+
+    # P11: the Search row opens it (AC-895).
+    page.click("#searchRow")
+    page.wait_for_timeout(300)
+    ok("P", "P11", "the sidebar's Search row opens the palette",
+       palette_open(page), f"open={palette_open(page)}")
+    page.keyboard.press("Escape")
+
+    # P12: on a phone, full screen, with Cancel (CP-10).
+    ctx = page.context.browser.new_context(ignore_https_errors=True,
+                                           viewport={"width": 390, "height": 844})
+    phone = ctx.new_page()
+    try:
+        phone.goto(d.url, wait_until="load")
+        phone.wait_for_timeout(3500)
+        open_search(phone)
+        rect = phone.evaluate("""() => { const r = document.getElementById('palette')
+          .getBoundingClientRect(); return [r.width, r.height]; }""")
+        phone.click("#palCancel")
+        phone.wait_for_timeout(300)
+        ok("P", "P12", "on a phone the palette fills the screen and Cancel "
+                       "closes it",
+           rect[0] >= 389 and rect[1] >= 800 and not phone.is_visible("#palInput"),
+           f"palette {rect[0]:.0f} x {rect[1]:.0f}")
+    finally:
+        ctx.close()
+
+    errs = list(box["errors"])
+    ok("P", "P13", "no page error during the palette walk", not errs, f"{errs[:2]}")
+
+
 def main() -> int:
     from patchright.sync_api import sync_playwright
 
@@ -2087,7 +2280,7 @@ def main() -> int:
             plan = [("A", section_a), ("B", section_b), ("C", section_c),
                     ("D", section_d), ("E", section_e), ("F", section_f),
                     ("H", section_h), ("I", section_i), ("K", section_k),
-                    ("L", section_l), ("M", section_m)]
+                    ("L", section_l), ("M", section_m), ("P", section_p)]
             for name, fn in plan:
                 if ONLY and name not in ONLY:
                     continue

@@ -27,6 +27,9 @@
 - Adding a harness is an adapter file, a registry line and a conformance row. If it needs a
   call-site edit, the port is wrong. Never branch on a harness NAME; read `caps.native_resume`
   (AC-35, AC-44).
+- Translation is ONE async callable too, `Hub.translate(text, src, tgt, *, caption=False)`
+  (`docs/live-translator.md` 18.6.5), never a seventh port; device mode is
+  `Hub._device_translate`, picked per request from `translator_where`, never both.
 - Both harness callers end a prompt on `ports.TERMINAL_EVENTS`; never keep a per-caller copy of
   the terminal set (AC-48).
 - Three harnesses (`docs/chats-and-terminals.md` CT-7): `pi` (`pi --mode rpc`), `claude`
@@ -73,7 +76,8 @@
 - ONE fixed line ("Working on it.") is spoken before the spawn on every harness turn (D-10) with
   `Say.keep=False`: heard, never sent as `reply`, never in `s.spoken` or the record. The seed,
   the record and the spec decision run before it so a cap refusal can speak instead of it
-  (AC-237).
+  (AC-237). The same decision (`_Host.plan()` -> `_preflight`, D-43) names a missing project
+  folder or a model server that refuses a TCP connect in 3 s instead of "could not finish".
 - `_Host` is a registry keyed by CHAT ID (AC-241). Every path that reaches a child names the
   chat; `turn()` reads the conversation ONCE. `record(chat_id, ...)` and
   `ChatStore.append(chat_id, ...)` take the conversation explicitly.
@@ -95,6 +99,10 @@
   Settings help text must state only what really frees a slot.
 - The slot is the agent's PROMPT, never the voice: the child is idle at its terminal event,
   before audio finishes.
+- Several agents share one project folder up to `project_agent_limit` (default 4). With another
+  agent mid-turn there, the prompt carries `dialogue.shared_folder_note` (AC-574), built once with
+  the other blocks so a replay sends the same string. Scheduled runs take any free slot (owner
+  2026-11-20).
 - `HarnessBrain.dispose()` disposes EVERY child (`dispose_all`); `_restart_cleanup` reaches it
   (AC-62).
 - A page refresh does not kill a harness turn with a live child (`_turn_survivable`);
@@ -116,10 +124,10 @@
 - A page stop is `abandon()`, never a copy (AC-111): with `turn`, only a turn that session owns
   in that `chat`; with `chat` alone, `stop_conversation`, and only a turn in flight.
 - `Hub.stop_conversation(chat_id)` distinguishes: owned turn (`s.abandon(turn)`), orphaned turn
-  (abort the brain), held-idle child (dispose, never abort), none (`LookupError`). An ordinary
-  turn colliding with a busy project still raises `CapReached`; only `POST
-  /api/project/{id}/stop` (the confirm's yes) stops. `_Host.busy_children_for_project` reads the
-  same dicts the collision decides from.
+  (abort the brain), held-idle child (dispose, never abort), none (`LookupError`). A turn into
+  a FULL project raises `CapReached`; NOTHING stops an agent to make room (AC-567: there is no
+  project stop route). `_Host.busy_children_for_project` reads the same dicts the collision
+  decides from.
 - `Hub.abandon()` asserts an explicit `turn` is one the session tracks (D-18).
 - Every terminal path reaches `_rearm(turn)` and names the turn; the ownership check lives
   inside `_rearm` (D-1, AC-2, D-39).
@@ -131,6 +139,10 @@
 - `Hub.history` is the router's bounded short memory of what was SPOKEN (AC-64, AC-65, D-20),
   recorded on every exit from `_reply`, cleared by any new or opened conversation.
   `brain_harness` does not read it.
+- Chat titles (`docs/chat-titles.md`): `_reply`'s `finally` calls `_title_soon`, which starts
+  ONE background `_write_title` per chat when `chat_titles` is `smart`; nothing awaits it.
+  It asks the router role through `chat_titles.Titler` (no tools, no persona) and broadcasts
+  `chat_titled`; any failure is one log line and nothing stored.
 - Nothing is spoken outside a turn. Unsolicited speech has ONE door, `Hub.announce`, which mints
   a turn and speaks only on `desk_session()` (`is_local` socket, AC-541), only with `speak`
   on, waits while the desk is busy and is dropped after `ANNOUNCE_WAIT_S` (AC-14, AC-470).
@@ -186,8 +198,10 @@
 
 - One flat JSON file per conversation, rewritten whole with an atomic replace (AC-35). Fields:
   `id, createdAt, updatedAt, harness, sessionRef, messages, parentChatId, parentMessageId,
-  project` (plus `sessionGen`, `origin`, `seenAt`). Do not add `title`, `pinned`, `archived` or
-  `channelId`. `harness` is the chat's agent, fixed at its first spawn (AC-771).
+  project` (plus `sessionGen`, `origin`, `seenAt`, `autoTitle`). Do not add `title`, `pinned`,
+  `archived` or `channelId`. `autoTitle` is the ONE model-written title (`docs/chat-titles.md`):
+  written once by `set_auto_title` (never moves `updatedAt`), only for chats `title_source`
+  allows. `harness` is the chat's agent, fixed at its first spawn (AC-771).
 - `ChatStore` is a registry (`_open` plus `_current`). A held dict wins over the file. `append`
   takes the chat id; an unknown id is a loud drop, never a write elsewhere. Opening spawns
   nothing.
@@ -214,7 +228,8 @@
 
 - `GET /api/session/current`, `GET /api/chats/{id}` and `POST /api/session/open` answer ONE
   shape, bounded at `MESSAGES_SERVED`; `test_chats.py` compares their key sets. `title` comes
-  from `ChatStore.title`, the first user utterance; never invent one.
+  from `ChatStore.title` (`_title`: `origin.title`, then `autoTitle`, then the first user
+  utterance); nothing but `Hub._write_title` invents one.
 - `POST /api/session/open` moves the held conversation, spawns and aborts nothing. `POST
   /api/session/new {project}` is the ONE birth (with the spoken "new conversation" and "go to
   X"), clears `hub.history`, and a scheduled run uses `focus=False` (AC-461). Endpoint mode
@@ -312,7 +327,8 @@
   matches).
 - Voice and latency lists are the ENGINE's; an empty voice list is a failure
   (`LocalListUnavailable`), and unknown latency presets raise (AC-108, AC-42).
-- `_voice_for` is the ONE voice resolver (AC-212).
+- `_voice_for(language, chat)` is the ONE voice resolver (AC-212); in a translator chat it skips
+  the `voice` setting as under `auto`, so each target is spoken in its own language's voice.
 - Voice preview (`GET /api/tts/preview`) and replay (`POST /api/tts/say`) are HTTP, never the
   socket; distinct tuple handles (`PREVIEW_HANDLE`, `SAY_HANDLE`); preview changes no setting;
   replay ignores `speak`; over-length is refused (`SAY_MAX_CHARS` = `TYPED_MAX_CHARS`), never
@@ -338,6 +354,8 @@
   whole-clip decode; dictation is REFUSED (409), never queued, while `_recognizer_in_use()`
   (asked of the pipelines, never session state) is true (AC-116). Only the worker thread clears
   `_asr_in_use`.
+- A pipeline closes the ASR session it opened when its turn ends, on every path (D-42): an
+  unclosed transcribe.cpp session holds a thread and native buffers for the daemon's life.
 - Ambient: `POST /api/ambient?turn=` is fire-and-forget 202; size is the one refusal. Overheard
   text rides in `TurnContext.overheard`, never in the utterance, `hub.history` or `chats.py`
   (AC-70); brains get it labelled via `dialogue.overheard_note`; the router never sees it.
@@ -379,7 +397,11 @@
   `--dangerously-skip-permissions` (D9). It runs `wt.exe -d <cwd> cmd /k <agent>` (macOS:
   `MAC_TERMINAL_ARGV`, osascript with cwd and agent as quoted ARGUMENTS), answers no
   PID, checks `is_dir` itself and applies the `cmd` metacharacter refusal (AC-120). 400 for bad
-  agent/cwd, 502 if wt fails. It is the ONE spawn NOT assigned to the Job Object.
+  agent/cwd, 502 if wt fails. It and `open_folder` are the only spawns NOT assigned to the Job
+  Object.
+- `POST /api/project/{id}/open` (`docs/open-folder.md`, AC-870..AC-873) names a ROW, never a
+  path, and shows its folder through `open_folder` (`os.startfile` / `open`), off the loop and
+  NOT in the Job Object; owner-only. The shortcuts answers carry `folder_app`.
 - `shortcuts.py` is the ONE binding table and the home of view state (`show_chords`, sidebar
   collapsed/width, `expanded_projects`, `right_panel`), never a setting (AC-8, AC-41). Bad rows
   are logged and skipped at load. Keep retired keys (`open`, `rail_collapsed`, `chat_grouping`)
@@ -390,8 +412,9 @@
 - `POST /api/shortcuts` carries exactly one field (400 otherwise); validation and collisions are
   checked there. Sidebar width is clamped and answered back; a non-number is 400 and leaves it
   alone. `right_panel` is a closed set refused by name; `files_open` is a 400. `GET` adds
-  per-row `chats` (one walk, off the loop); `POST` omits that walk by contract. `busy` rides
-  both.
+  per-row `chats` (one walk, off the loop); `POST` omits that walk by contract. `busy`,
+  `running`, `limit` and `full` ride both (`_annotate_busy`, AC-566); the page's new-chat gate
+  reads only `full`.
 - `POST /api/browse` runs `desk/browse.py` as a job-assigned child via `to_thread`: 200 path,
   204 cancel, 502 failure (AC-143).
 - `desk.py` owns the desk agent process (AC-121, AC-122): module singleton, started only when
@@ -497,7 +520,7 @@
 - Nothing blocking runs on the event loop. Wrap blocking calls in `asyncio.to_thread`; run
   CPU-bound inference in a child process (D-1, D-25).
 - Every child process calls `childproc.assign` immediately after spawn (AC-36, D-24), except
-  `spawn_terminal`; failure is loud, never fatal. `assign` is a no-op off Windows.
+  `spawn_terminal` and `open_folder`; failure is loud, never fatal. `assign` is a no-op off Windows.
 - Every tree kill goes through `childproc.kill_tree` (taskkill, or a `pgrep` walk plus
   SIGKILL); never spell `taskkill` in a module (`test_macos_port.py`). pi launches through
   `harness_pi.PI`, never a literal `cmd /c pi`.
@@ -553,6 +576,69 @@
   3), never seeded into a harness child (`needs_seed`), never `phone_chat: current`'s target; the
   page's composer is inert there; quiet is re-checked right before `guest_reply` (RV-21..RV-23).
   Open: a SPOKEN owner turn while a guest chat is on screen still runs in that chat (unseeded).
+
+### Live translator (`docs/live-translator.md` 18, AC-824..AC-847)
+
+- A translator chat is `origin = {"kind": "translator", "pair": ["en", "pt"]}`
+  (`chats.TRANSLATOR_ORIGIN`, `is_translator_chat`), born through THE ONE BIRTH
+  (`POST /api/session/new {kind: "translator"}`) with `focus=False`: 409 while
+  `translator_enabled` is off or `Settings.translator_problem` (the LOADED engines) is non-empty,
+  never for the engine's health. It is NEVER the store's current chat (`rotate(focus=False)`,
+  `ChatStore.open(focus=False)`, `_attach` at restart skips it; `Hub.open_conversation` first
+  HOLDS any chat through `session_open(focus=False)` and reads its origin from the held record, so
+  a translator chat stays held without moving the pointer or clearing `hub.history`), so the
+  `chat_for` fallback never puts another device's turn there. `go_to_project` lands on the newest
+  NON-translator chat; `phone.py` skips translator chats like guest chats, and a translator turn
+  never moves `last_owner_chat` (`_typed` and every capture cache the chat's kind before
+  `_begin_turn`); a translator turn never reaches `_title_soon` (it has no `_reply`), so no
+  automatic title is written there.
+- In `_on_final`, right after the `final` frame, a turn whose chat is a translator chat goes to
+  `_translator_turn` on `reply_task`: keyed on the ORIGIN, never the text, so no daemon-answered
+  kind, `WORK_REASONS` or `_reply` is reachable there (AC-828). Only for the session that SHOWS the
+  chat; any other turn there is logged and re-armed. Nothing in it writes memory or `hub.history`.
+  A failed read of the chat's kind (`_translator_for`) in `_start_capture` is an `error` frame plus
+  `wake_reject`, in `_on_final` an `error` frame plus `_rearm` (D-1).
+- `_translator_turn` closes the capture's captions FIRST (no caption after its `translation`), and
+  it and `_translator_redo_turn` end through ONE `_translator_finish`: captions closed, its own
+  `Pending` cleared, `_end_speaking`, `_await_playback`, `_rearm(turn)`, and LAST a spoken exit's
+  `translator_ended` (AC-830, finding 14). `conv.pending` is set FIRST, so the join window covers
+  translation and grace; the turn keeps its `Pending` in a local and clears the slot only while it
+  still holds that one, and a join's text waits in `conv.prefixes` under the turn that takes it, so
+  two devices on one chat never cross. A join is `s.abandon()` of this session's own turn, never
+  `_barge_in`, and talk-over is the same front door (AC-844, AC-845). The `translator_speech` state
+  table and the redo's abandon apply only when the session's front-door turn is in THIS chat: a turn
+  thinking or speaking in another chat is left running and the speech starts a capture as from
+  IDLE (an open capture anywhere stays `busy`). The window and grace run on the pipeline's
+  injectable clock (`TurnPipeline.last_voice_at`, `Hub.pipeline_clock`), never `time.monotonic()`
+  directly.
+- The hub applies `translator.clean` + `collapse_repeat` + the phrase cache to desk and device
+  results alike (AC-838 on the caller). An engine or device failure is `translator_failed` plus
+  `TRANSLATE_FAILED` said in the speaker's language; no other engine is tried (AC-837). Any other
+  exception in a translator turn is logged with its type and said the same way (D-1).
+- Per-chat runtime state lives in `translator_live.py` (`Conversation`, `Pending`, `Captions`),
+  cached in `Hub._translators` (the kind never changes). `Captions` sends nothing itself: the hub
+  hands it the sender, so every frame is still in hub.py. A `Captions` keeps ONE request in flight,
+  fixes before live, from one pump: the engine's caption slot is latest-wins, so two would
+  supersede each other and leave a hole in the fixed run. Captions are held per turn on the session
+  and closed by the turn's start and `finally`, `abandon()` and `_rearm` (finding 19).
+- Boot (`butlerd.warmup`) warms the translator's own detector, `dialogue.warm_detector(
+  translator.LANGS)`, beside the voices' one (D-10).
+- `Hub.translator_frame()` is the ONE builder of `ready.translator` and the `translator` broadcast;
+  `Hub.TRANSLATOR_SETTINGS` and the engine's `on_state` re-broadcast it, scheduled on the loop
+  `Hub.handle` captured. An engine failure shows in `state`/`state_text`, never turns `on` off.
+- Unsolicited speech: `announce` treats a desk SHOWING a translator chat as busy (the same wait and
+  drop). A `new` wake word is `screen` in a translator chat (no birth).
+- The engine (`translator.Engine`, Lane E): a node child that runs only while `translator_enabled`
+  and `translator_where == "desk"`, started and stopped on change through one `_switch` lock,
+  `attach` never awaits (boot does not wait on it), job-assigned, one request in flight (finals
+  before captions), loud on death; `_restart_cleanup` awaits `stop()`.
+- The record (Lane S): the original is a plain `user` message; the translation is an `assistant`
+  message with `translation: {src, tgt, of, redoes?}`, written only when present. A redo APPENDS
+  a new assistant message with `redoes`, never an edit. `origin.memory` is the ONE origin key
+  written after birth (`POST /api/chats/{cid}/memory`, owner-only, `updatedAt` unmoved).
+- Memory (Lane S), two levels: a translator chat is indexed with its body as kind `chat` when
+  opted in (`origin.memory`), else `translator`; `MemoryStore.search` admits `translator` rows only
+  while the LIVE `translator_memory` setting is on, so toggling it needs no re-index.
 
 ### File explorer (AC-303..AC-310; rich-chat RC-12, RC-13)
 

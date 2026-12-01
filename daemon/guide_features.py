@@ -37,14 +37,29 @@ FEATURES: tuple[Feature, ...] = (
             "beside Projects adds a folder as a project (any existing folder "
             "on this machine, given as a full path, but not a whole drive or "
             "the home folder itself). New chat at the top "
-            "of the sidebar, or inside a project, starts one there. Search, "
-            "under it, finds old chats by title and content. Say \"new "
+            "of the sidebar, or inside a project, starts one there. Several "
+            "chats' agents can work in one project at once, sharing its "
+            "folder, up to Settings, Agents per project (default 4); the "
+            "project line shows how many are running, like 2 of 4. When it "
+            "is full, a new chat there is refused until one finishes or is "
+            "stopped; nothing is stopped for you. Search, "
+            "under it, or Ctrl+K (Cmd+K on a Mac) opens one search box that "
+            "finds old chats by title and content, recipes, projects (a new "
+            "chat, a terminal or the folder there) and actions such as "
+            "Library, Keyboard shortcuts or Restart Butler, and hands "
+            "anything else to the settings search. Say \"new "
             "conversation\" to start over, or \"go to project butler\" (any "
             "project's name) to open that project's newest chat. With "
             "Settings, Access, In-page terminals on (off by default, owner "
             "only), Open terminal under a project opens a shell in its "
             "folder in one tap; type claude, pi or opencode there; "
-            "dictation types into a focused terminal. Chats exist "
+            "dictation types into a focused terminal. A project's ... menu "
+            "also has Open in Explorer (Finder on a Mac), which opens its "
+            "folder on the screen of the computer Butler runs on, and Copy "
+            "path. The router model gives each chat a short title once its "
+            "first answer is in; Settings, Brain, Chat titles set to First "
+            "words names it by the start of the first thing said instead. "
+            "Chats exist "
             "only in the Chat + coding agent and Coding agent only modes."),
         say=(("spoken_new_conversation", "new conversation"),
              ("spoken_project_request", "go to project butler")),
@@ -101,7 +116,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="tasks",
         name="Tasks and reminders",
-        index="note a to-do; be reminded aloud at a time",
+        index="note a to-do; reminders aloud",
         detail=(
             "Tasks belong to a project: Library, Tasks tab, the Add a task "
             "box, or say \"add a task buy milk\", \"what are my tasks\", "
@@ -126,7 +141,9 @@ FEATURES: tuple[Feature, ...] = (
             "A recipe is a saved prompt, for this project or Global: Library "
             "(sidebar), Recipes tab, New recipe. Run starts it in a new "
             "chat. Typing / at the start of the message box lists recipes "
-            "and fills one in without sending. Say \"run recipe\" and its "
+            "and fills one in without sending; so does Enter on a recipe in "
+            "Ctrl+K, where Shift+Enter runs it in a new chat and Save "
+            "message as recipe saves what is typed in the box. Say \"run recipe\" and its "
             "name, e.g. \"run recipe morning briefing\". The agent can look "
             "recipes up with recipe_find and follow one, and can propose "
             "saving a prompt with recipe_propose; it is saved only when the "
@@ -164,7 +181,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="notify",
         name="Notifications",
-        index="results to the phone; chat via Telegram",
+        index="results to the phone; Telegram chat",
         detail=(
             "Settings, Notifications adds a channel (Telegram bot or "
             "WhatsApp) with Add channel and checks it with send test. A "
@@ -198,7 +215,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="devices",
         name="Phone and app",
-        index="a phone or tablet; pairing; the desktop app",
+        index="phone or tablet; pairing; desktop app",
         detail=(
             "Settings, Devices, Set up phone access forwards this PC's "
             "Tailscale address, then scan the code with the phone; only "
@@ -217,7 +234,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="files",
         name="Files and showing",
-        index="show an image, chart or table in chat",
+        index="images, charts or tables in chat",
         detail=(
             "The side panel's Files tab (Ctrl+Shift+E) lists the "
             "project's files and previews one under the list, and Copy path "
@@ -258,6 +275,26 @@ FEATURES: tuple[Feature, ...] = (
              ("spoken_mode_request", "smart turn")),
         state=("listening", "speak", "ambient"),
     ),
+    # docs/live-translator.md 18.6.7: Settings, Translator, the sidebar entry
+    # and the translator screen's controls, and the spoken exit; names no
+    # language (AC-654).
+    Feature(
+        key="translator",
+        name="Translator",
+        index="interpret between two languages",
+        detail=(
+            "Settings, Translator (off by default) holds the interpreter's "
+            "switches: Butler speaks each phrase of a conversation back in "
+            "the other of the two languages, and nothing said there reaches "
+            "the assistant or its tools. Once it is on, Translator in the "
+            "sidebar opens its screen: the two side buttons force the next "
+            "phrase's language, Redo translates the last phrase the other "
+            "way, typed text is translated without speaking, and the flip "
+            "button turns the top half for the person across the table. "
+            "Say \"stop translating\" or press close to end it."),
+        groups=("translator",),
+        say=(("spoken_translator_exit", "stop translating"),),
+    ),
     Feature(
         key="voice_options",
         name="Voice options",
@@ -274,7 +311,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="account",
         name="Account menu",
-        index="settings, theme, shortcuts, diagnostics, restart",
+        index="settings, shortcuts, diagnostics, restart",
         detail=(
             "Account, at the foot of the sidebar, opens Settings, Appearance "
             "(Dark, Light, Auto), Tasks and automations, Keyboard shortcuts "
@@ -296,7 +333,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="desk",
         name="Desk keys",
-        index="dictate into any app; open an agent in a folder",
+        index="dictate anywhere; open an agent in a folder",
         detail=(
             "Settings, Listening, Desk hotkeys (needs a restart to turn on): "
             "hold numpad star, speak, release, and the words are pasted into "
@@ -309,7 +346,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature(
         key="brain",
         name="Brain and agent",
-        index="models; chats on pi, Claude Code or opencode",
+        index="models; pi, Claude Code or opencode",
         detail=(
             "Settings, Brain, Brain mode: Chat only talks and nothing else; "
             "Chat + coding agent sends real work to a coding agent; Coding "

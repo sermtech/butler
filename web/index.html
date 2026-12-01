@@ -456,8 +456,8 @@
   .ptoggle[aria-expanded="true"] svg { transform: rotate(90deg); }
   .ptoggle .nm { flex: 1 1 auto; min-width: 0; overflow: hidden;
           white-space: nowrap; text-overflow: ellipsis; }
-  .ptoggle .n { flex: none; font-size: calc(var(--scale) * 11.5px); font-weight: 400;
-          color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ptoggle .n, .ptoggle .prun { flex: none; font-size: calc(var(--scale) * 11.5px);
+          font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
   /* The project the conversation on screen belongs to reads a step brighter
      -- weight and colour, never colour alone. */
   .phead[data-here="true"] .ptoggle { color: var(--fg); }
@@ -559,13 +559,11 @@
   .chatrow .t { font-size: calc(var(--scale) * 15px); line-height: 1.3; width: 100%;
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* ONE QUIET PHRASE, in the one sans (D8), for a QUIET row (D2/A, AC-265,
-     docs/triage-list.md phase 2): the project and the age, same as before
-     this phase. A row this daemon says is running, waiting or errored gains
-     `.rowstatus` below, appended after `.w`. */
+     docs/triage-list.md phase 2): when it last moved. A row this daemon says is running, waiting or errored gains
+     `.rowstatus` below. */
   .chatrow .meta { display: flex; align-items: center; gap: 7px; width: 100%;
                    min-width: 0; font-size: calc(var(--scale) * 12.6px); line-height: 1.35;
                    color: var(--muted); }
-  .chatrow .w { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
   /* A ROW REPORTS STATUS ONLY WHEN THERE IS SOMETHING TO REPORT (D2/A,
      AC-265). The dot is a SHAPE per state, never colour alone (AC-264,
      AC-232's rule in a second place): a circle for running, a diamond for
@@ -608,30 +606,10 @@
   .chatrow .rowaction { width: 100%; font-size: calc(var(--scale) * 11.5px); color: var(--muted);
                         overflow: hidden; white-space: nowrap;
                         text-overflow: ellipsis; }
-  .chatrow .proj { flex: 1 1 auto; min-width: 0; color: var(--muted);
-                   overflow: hidden; white-space: nowrap;
-                   text-overflow: ellipsis; }
-  /* A WORKSPACE THAT IS GONE. The daemon serves the path it was filed under and
-     an EMPTY `projectId`, because no pane row matches that directory any more --
-     the owner removed it. Struck through rather than dropped: the conversation
-     is still listed and still openable (AC-225), and a label that looked like a
-     live workspace was the one way to read "this project exists" off a row where
-     it does not. */
-  .chatrow .proj.gone { text-decoration: line-through; opacity: 0.75; }
   /* The open conversation. Colour is not the signal: the fill AND the weight
      are, and both survive the light theme. */
   .chatrow[aria-current="true"] { background: var(--active); color: var(--fg); }
   .chatrow[aria-current="true"] .t { font-weight: 500; }
-  /* WHY this row is here, when it is not the title that matched (AC-187).
-     Two lines at most: the column is 264 px and a snippet that grew would
-     push the rows it is meant to help off the fold. */
-  .chatrow .s { font-size: calc(var(--scale) * 12.6px); line-height: 1.35; width: 100%;
-                color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical; overflow: hidden; }
-
-  /* A query that matched nothing SAYS so, rather than leaving a blank column
-     that reads as "the search broke" (AC-188, AC-7b). */
-  .sb-empty { margin: 6px 10px; font-size: calc(var(--scale) * 12.6px); color: var(--muted); }
 
   #sbScrim { display: none; }
 
@@ -2662,7 +2640,8 @@
   @layer reset {
     header button, #sidebar button, .composer button, #filesPanel button,
     #libraryPanel button, .pop button, #projPop button, dialog.sheet button,
-    dialog.lbdlg button, #panel button, #tasksPage button {
+    dialog.lbdlg button, dialog.pal button, #panel button, #tasksPage button,
+    #trView button {
       font: inherit; color: inherit; background: none; border: 0; margin: 0;
       padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   }
@@ -2823,16 +2802,6 @@
      measured Lc 45-58 (AC-710, Step 7). */
   .srow:disabled { color: var(--muted); cursor: default; }
   .srow svg { color: var(--muted); }
-  .sb-search { display: flex; align-items: center; gap: 10px; height: 40px;
-               padding: 0 10px; border-radius: 10px; background: var(--bg);
-               color: var(--muted); }
-  .sb-search input { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; outline: 0;
-               background: transparent; color: var(--fg); font: inherit;
-               font-size: calc(var(--scale) * 15px); }
-  .sb-search input::placeholder { color: var(--muted); opacity: 1; }
-  .sb-search input::-webkit-search-cancel-button,
-  .sb-search input::-webkit-search-decoration { -webkit-appearance: none;
-               appearance: none; display: none; }
   .sb-scroll { padding: 0 10px 10px; display: flex; flex-direction: column; }
   .sb-head { padding: 0 0 4px 10px; justify-content: space-between;
              font-size: calc(var(--scale) * 13px); color: var(--muted); }
@@ -2860,8 +2829,7 @@
   .chatrow .tline { grid-column: 1; }
   .chatrow .meta { grid-column: 2; width: auto; display: inline-flex; gap: 6px;
                    font-size: calc(var(--scale) * 12.5px); color: var(--muted); }
-  .chatrow.hit .meta { grid-column: 1 / -1; }
-  .chatrow .s, .chatrow .rowaction { grid-column: 1 / -1; }
+  .chatrow .rowaction { grid-column: 1 / -1; }
   .chatrow .rowstatus[data-status="running"] .dot { width: 11px; height: 11px;
              background: none; border-radius: 50%;
              border: 2px solid color-mix(in oklab, var(--run) 30%, transparent);
@@ -3011,6 +2979,48 @@
   .keylist .none { color: var(--muted); }
   kbd { display: inline-block; padding: 4px 6px; border-radius: 5px; background: var(--tone);
         color: var(--fg); font: 600 calc(var(--scale) * 12px) / 1 var(--ui); }
+  /* ---- the command palette, Ctrl+K (docs/command-palette.md) ----------- */
+  dialog.pal { border: 0; padding: 0; margin: 12vh auto auto; color: var(--fg);
+               background: var(--pop); border-radius: 18px;
+               width: min(620px, calc(100vw - 24px)); max-height: min(70dvh, 640px);
+               box-shadow: var(--shadow), 0 0 0 1px var(--hairline); }
+  dialog.pal[open] { display: flex; flex-direction: column; }
+  dialog.pal::backdrop { background: color-mix(in oklab, var(--bg-deep) 70%, transparent); }
+  .palbar { display: flex; align-items: center; gap: 10px; padding: 0 12px 0 16px;
+            border-bottom: 1px solid var(--hairline); color: var(--muted); }
+  .palbar input { flex: 1 1 auto; min-width: 0; height: 52px; border: 0; outline: 0;
+                  background: transparent; color: var(--fg); font: inherit;
+                  font-size: calc(var(--scale) * 16px); }
+  .palbar input::placeholder { color: var(--muted); opacity: 1; }
+  #palCancel { display: none; height: 44px; padding: 0 6px; color: var(--fg);
+               font-size: calc(var(--scale) * 15px); }
+  .pallist { overflow-y: auto; padding: 6px; min-height: 0; flex: 1 1 auto; }
+  .palhead { padding: 10px 12px 4px; color: var(--muted); font-weight: 600;
+             font-size: calc(var(--scale) * 12px); }
+  .palline, .palnone { margin: 0; padding: 6px 12px; color: var(--muted);
+                       font-size: calc(var(--scale) * 13px); }
+  .palopt { display: flex; align-items: baseline; gap: 10px; min-height: 40px;
+            padding: 8px 12px; border-radius: 10px; cursor: pointer; }
+  .palopt[aria-selected="true"] { background: var(--active); }
+  .palopt .pl { flex: none; max-width: 60%; overflow: hidden; white-space: nowrap;
+                text-overflow: ellipsis; font-size: calc(var(--scale) * 14.5px); }
+  .palopt .pn { flex: 1 1 auto; min-width: 0; color: var(--muted); overflow: hidden;
+                white-space: nowrap; text-overflow: ellipsis;
+                font-size: calc(var(--scale) * 13px); }
+  .palopt .ps { flex: none; margin-left: auto; color: var(--muted);
+                font-size: calc(var(--scale) * 12.4px); }
+  .palfoot { display: flex; gap: 16px; flex-wrap: wrap; padding: 8px 16px;
+             border-top: 1px solid var(--hairline); color: var(--muted);
+             font-size: calc(var(--scale) * 12px); }
+  .palfoot span { display: inline-flex; align-items: center; gap: 4px; }
+  @media (max-width: 900px) {
+    dialog.pal { margin: 0; width: 100vw; max-width: 100vw; height: 100dvh;
+                 max-height: 100dvh; border-radius: 0;
+                 padding-top: env(safe-area-inset-top); }
+    #palCancel { display: block; }
+    .palopt { min-height: 44px; }
+    .palfoot { display: none; }
+  }
   .sheet.confirm { width: min(420px, calc(100vw - 24px)); padding: 20px; }
   .sheet.confirm[open] { display: block; }
   .sheet.confirm p { margin: 8px 0 0; color: var(--muted); line-height: 1.5;
@@ -3590,6 +3600,199 @@
     #tasksPage .tk .st { height: 44px; color: var(--fg); }
   }
 
+  /* ---- THE TRANSLATOR VIEW (docs/live-translator.md 18.2, 18.6.7,
+     AC-826..AC-847; the approved look is web/mocks/translator-a.html) -------
+     The Tasks page's place: `.app`'s cell 2 / 2 over `.col`, which it hides,
+     so the sidebar, the header and the right panel stay live on a desk; the
+     whole screen on a phone. `data-tr` is the VIEW's state (never the page's
+     `data-state`, whose rows would reach inside); its hue is `--lit`, blue
+     listening and hearing, amber translating and speaking, red a failure or
+     a lost link. Every rule is scoped to #trView: the shell has its own
+     `.dot`, `.acts`, `.sw` and `breathe`. */
+  .app:has(> #trView:not([hidden])) > .col { visibility: hidden; }
+  .app:has(> #tasksPage:not([hidden])) > #trView { visibility: hidden; }
+  #trView { grid-column: 2; grid-row: 2; position: relative; z-index: 1;
+            min-width: 0; min-height: 0; display: grid;
+            grid-template-rows: auto auto minmax(0, 1fr) auto;
+            background: var(--bg); color: var(--fg); --lit: var(--blue); }
+  #trView:is([data-tr="translating"], [data-tr="speaking"]) { --lit: var(--amber); }
+  #trView:is([data-tr="error"], [data-tr="nolink"]) { --lit: var(--red); }
+  #trView[data-tr="off"] { --lit: var(--faint); }
+  /* Each part names its row: a hidden #trState leaves the grid, and the
+     dock would slide into the 1fr row (measured on the first screenshots). */
+  #trView .trhead { grid-row: 1; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px;
+            align-items: center; gap: 8px; padding: 6px 10px; }
+  #trState { grid-row: 2; }
+  #trView .trbody { grid-row: 3; }
+  #trView .trdock { grid-row: 4; }
+  #trView .trhead .ib[aria-pressed="true"] { background: var(--tone); color: var(--fg); }
+  #trPair { text-align: center; min-width: 0; }
+  #trPair .trlangs { display: inline-flex; align-items: center; gap: 8px; font-weight: 600;
+            font-size: calc(var(--scale) * 16px); }
+  #trPair .trlangs svg { width: 16px; height: 16px; color: var(--muted); }
+  #trWhere { font-size: calc(var(--scale) * 12.5px); color: var(--muted); margin-top: 1px; }
+  #trState { margin: 0 16px 6px; padding: 10px 14px; border-radius: var(--rd);
+            background: color-mix(in oklab, var(--red) 12%, var(--bg));
+            font-size: calc(var(--scale) * 13.5px); line-height: 1.5; }
+  #trView .trbody { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+  #trList { min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+            padding: 8px 16px 20px; display: flex; flex-direction: column; gap: 18px;
+            mask-image: linear-gradient(to bottom, transparent 0, black 22px); }
+  #trPairs { display: flex; flex-direction: column; gap: 18px; }
+  #trView .trnote { display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+            border-radius: var(--rd); background: var(--side); color: var(--muted);
+            font-size: calc(var(--scale) * 13.5px); line-height: 1.5; }
+  #trView .trnote .t { flex: 1; min-width: 0; }
+  #trView .trnote .t b { display: block; color: var(--fg); font-weight: 600;
+            font-size: calc(var(--scale) * 14px); }
+  #trRemember { flex: none; width: 50px; height: 44px; display: grid; place-items: center; }
+  #trRemember .track { width: 44px; height: 26px; border-radius: 99px; background: var(--tone);
+            position: relative; transition: background-color var(--dur) var(--ease); }
+  #trRemember .track::after { content: ""; position: absolute; top: 3px; left: 3px;
+            width: 20px; height: 20px; border-radius: 50%; background: var(--muted);
+            transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease); }
+  #trRemember[aria-checked="true"] .track { background: var(--fg); }
+  #trRemember[aria-checked="true"] .track::after { transform: translateX(18px); background: var(--bg); }
+  #trView .trheads { display: none; }
+  #trView .trpair { max-width: 88%; display: flex; flex-direction: column; gap: 6px; }
+  #trView .trpair.a { align-self: flex-start; }
+  #trView .trpair.b { align-self: flex-end; background: var(--raised); border-radius: var(--rd);
+            padding: 12px 16px 14px; }
+  #trView .trwho { display: flex; align-items: center; gap: 6px; color: var(--muted);
+            font-size: calc(var(--scale) * 12.5px); }
+  #trView .trorig { color: var(--muted); font-size: calc(var(--scale) * 14px); line-height: 1.5;
+            overflow-wrap: anywhere; }
+  #trView .trtext { font-family: var(--read); font-size: calc(var(--scale) * 21px); line-height: 1.38;
+            color: var(--fg); letter-spacing: -.003em; text-wrap: pretty; overflow-wrap: anywhere; }
+  [data-style="caption"] #trView .trtext { font-size: calc(var(--scale) * 19px); font-weight: 500;
+            letter-spacing: -.01em; }
+  #trView .tent { color: var(--muted); }
+  #trView .tracts { display: flex; gap: 4px; margin-top: 2px; }
+  #trRedo { display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px 0 10px;
+            margin-left: -10px; border-radius: 12px; color: var(--muted); font-weight: 500;
+            font-size: calc(var(--scale) * 14px); }
+  #trView .trpair.b #trRedo { margin-left: -6px; }
+  #trRedo:hover { background: var(--hover); color: var(--fg); }
+  #trRedo:disabled { cursor: default; color: var(--muted); background: none; }
+  #trRedo svg { width: 18px; height: 18px; }
+  /* The live line (AC-836): the translation streams while they speak. */
+  #trLive .trwho { color: var(--fg); }
+  #trView .trdot { width: 8px; height: 8px; border-radius: 50%; background: var(--lit); flex: none; }
+  #trLive .trdot { animation: trbreathe 1.6s var(--ease) infinite; }
+  #trView .trcaret { display: inline-block; width: .5em; height: .5em; border-radius: 50%;
+            margin-left: 4px; background: var(--lit); vertical-align: middle;
+            animation: trblink 1.1s steps(2, start) infinite; }
+  @keyframes trbreathe {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--lit) 55%, transparent); }
+    50% { box-shadow: 0 0 0 6px color-mix(in oklab, var(--lit) 0%, transparent); } }
+  @keyframes trblink { to { visibility: hidden; } }
+  /* The failure line (AC-837). */
+  #trFail { align-self: flex-start; max-width: 88%; display: grid;
+            grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 12px 16px;
+            border-radius: var(--rd); background: color-mix(in oklab, var(--red) 12%, var(--bg)); }
+  #trFail svg { width: 20px; height: 20px; color: var(--red); margin-top: 1px; }
+  #trFail .msg { font-weight: 600; font-size: calc(var(--scale) * 15px); }
+  #trFail .sub { grid-column: 2; color: var(--muted); font-size: calc(var(--scale) * 13.5px);
+            line-height: 1.5; }
+  /* The dock: two side buttons around the state pill, then typing. */
+  #trView .trdock { padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); display: grid; gap: 10px;
+            background: linear-gradient(to bottom, transparent, var(--bg) 18px); }
+  #trView .trctl { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+            gap: 8px; align-items: stretch; }
+  #trView .trside { min-height: 64px; min-width: 0; border-radius: var(--rd); background: var(--raised);
+            padding: 8px 11px; overflow: hidden; display: flex; flex-direction: column;
+            justify-content: center; align-items: flex-start; text-align: left; gap: 1px;
+            transition: background-color var(--dur) var(--ease); }
+  #trView .trside.r { text-align: right; align-items: flex-end; }
+  #trView .trside .k { color: var(--muted); white-space: nowrap; font-size: calc(var(--scale) * 12px); }
+  #trView .trside .l { max-width: 100%; font-weight: 600; white-space: nowrap; overflow: hidden;
+            text-overflow: ellipsis; font-size: calc(var(--scale) * 16.5px); }
+  [data-style="caption"] #trView .trside .l { font-size: calc(var(--scale) * 15.5px); letter-spacing: -.01em; }
+  #trView .trside:hover { background: color-mix(in oklab, var(--fg) 6%, var(--raised)); }
+  #trView .trside[aria-pressed="true"] { background: color-mix(in oklab, var(--fg) 16%, var(--raised)); }
+  #trView .trside[aria-pressed="true"] .l { text-decoration: underline; text-underline-offset: 5px;
+            text-decoration-thickness: 2px; }
+  #trView .trside[aria-pressed="true"] .k { color: var(--fg); }
+  #trPill { min-width: 104px; border-radius: 999px; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; gap: 2px; padding: 0 16px;
+            background: color-mix(in oklab, var(--lit) 16%, var(--raised));
+            transition: background-color var(--dur) var(--ease); }
+  #trPill[aria-disabled="true"] { cursor: default; }
+  #trPill .w { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; white-space: nowrap;
+            font-size: calc(var(--scale) * 15px); }
+  #trPill .d { color: var(--muted); white-space: nowrap; font-size: calc(var(--scale) * 12px); }
+  #trPill .trdot { animation: trbreathe 2s var(--ease) infinite; }
+  #trView:is([data-tr="error"], [data-tr="nolink"], [data-tr="off"]) #trPill .trdot {
+            animation: none; border-radius: 2px; transform: rotate(45deg); }
+  #trView[data-tr="translating"] #trPill .trdot { animation: spin 1s linear infinite; border-radius: 2px; }
+  #trForm { display: flex; align-items: center; gap: 6px; background: var(--raised); border-radius: var(--rd);
+            box-shadow: 0 0 0 1px var(--hairline); padding: 4px 4px 4px 16px; }
+  #trForm:focus-within { box-shadow: 0 0 0 1px var(--muted); }
+  #trInput { flex: 1; min-width: 0; height: 44px; border: 0; background: none; color: var(--fg);
+            font: inherit; font-size: calc(var(--scale) * 16px); outline: none; }
+  #trInput::placeholder { color: var(--muted); }
+  #trView .trsend { width: 44px; height: 44px; border-radius: calc(var(--rd) - 4px); display: grid;
+            place-items: center; background: var(--tone); color: var(--fg); }
+  /* Flip view (AC-846): the top half turns for the person across. */
+  #trView .trflip { display: none; }
+  #trView.flipped #trList { display: none; }
+  #trView.flipped .trflip { display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
+  #trTop, #trBottom { display: flex; flex-direction: column; justify-content: flex-end; gap: 14px;
+            padding: 16px 20px; overflow: hidden; min-height: 0; }
+  #trTop { transform: rotate(180deg); background: var(--side); }
+  #trView .trfhead { color: var(--muted); font-size: calc(var(--scale) * 12.5px); }
+  #trView .trfline { font-family: var(--read); color: var(--muted); line-height: 1.4;
+            font-size: calc(var(--scale) * 18px); overflow-wrap: anywhere; }
+  #trView .trfline.them { color: var(--fg); }
+  #trView .trfline.own { font-family: var(--ui); text-align: right; align-self: flex-end; max-width: 80%;
+            font-size: calc(var(--scale) * 14px); }
+  #trView .trfline.newest { font-size: calc(var(--scale) * 26px); }
+  [data-style="caption"] #trView .trfline.newest { font-size: calc(var(--scale) * 23px); font-weight: 500; }
+  /* DESK: the same pairs in two aligned columns, one per language, each side
+     button under its own column with the pill between them. */
+  @media (min-width: 901px) {
+    #trView .trhead { padding: 10px 28px; }
+    #trState { width: min(984px, calc(100% - 56px)); margin: 0 auto 6px; }
+    #trList, #trView .trdock { width: 100%; max-width: 1040px; margin: 0 auto; }
+    #trList { padding: 0 28px 28px; gap: 0; }
+    #trPairs { gap: 0; }
+    #trView .trheads { display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; position: sticky; top: 0;
+            z-index: 1; background: var(--bg); padding: 10px 0 12px; color: var(--muted);
+            font-size: calc(var(--scale) * 13px); }
+    #trView .trnote { margin: 12px 0 18px; }
+    #trView .trpair, #trView .trpair.a, #trView .trpair.b { max-width: none; align-self: stretch;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; align-items: baseline;
+            padding: 18px 0; background: none; border-radius: 0; }
+    #trView .trpair.b { background: color-mix(in oklab, var(--raised) 55%, transparent);
+            border-radius: var(--rd); padding: 18px 20px; margin: 0 -20px; }
+    #trView .trpair .trwho { display: none; }
+    #trView .trpair.a .trorig, #trView .trpair.b .trtext { grid-column: 1; grid-row: 1; }
+    #trView .trpair.a .trtext, #trView .trpair.b .trorig { grid-column: 2; grid-row: 1; }
+    #trView .trpair.a .tracts { grid-column: 2; grid-row: 2; }
+    #trView .trpair.b .tracts { grid-column: 1; grid-row: 2; }
+    #trView .trorig { font-size: calc(var(--scale) * 16px); line-height: 1.55; }
+    #trView .trtext { font-size: calc(var(--scale) * 24px); }
+    [data-style="caption"] #trView .trtext { font-size: calc(var(--scale) * 21px); }
+    #trLive.trpair { padding-top: 22px; }
+    #trLive.trpair .trwho { display: flex; grid-column: 1 / -1; grid-row: 2; margin-top: 10px;
+            justify-content: center; }
+    #trFail { max-width: none; align-self: stretch; margin-top: 14px; }
+    #trView .trdock { padding: 12px 28px 22px; }
+    #trView .trctl { grid-template-columns: 1fr auto 1fr; gap: 28px; }
+    #trView .trside { min-height: 72px; padding: 10px 20px; }
+    #trView .trside .l { font-size: calc(var(--scale) * 19px); }
+    #trPill { min-width: 168px; }
+    #trView.flipped .trflip { grid-template-rows: none; grid-template-columns: 1fr 1fr; }
+    #trView.flipped #trTop { transform: none; }
+  }
+  @media (max-width: 900px) {
+    #trView { position: fixed; inset: 0; z-index: 21; padding-top: env(safe-area-inset-top); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #trView .trdot { box-shadow: 0 0 0 4px color-mix(in oklab, var(--lit) 28%, transparent); }
+    #trView .trcaret { visibility: visible; }
+  }
+
 
   /* ---- Step 6c: the Files tab, transcript extras, confirms, toast, tip ----
      (docs/lantern-ui.md Step 6c; w1-calm-library.html views files,
@@ -3774,7 +3977,8 @@
   .sheet.confirm p { line-height: 1.55; font-size: calc(var(--scale) * 15px); }
   .sheet.confirm .agentline { margin-top: 14px; padding: 10px 14px; border-radius: 14px;
                               background: var(--bg); color: var(--fg);
-                              font-size: calc(var(--scale) * 14px); }
+                              font-size: calc(var(--scale) * 14px);
+                              white-space: pre-line; }
   .sheet.confirm .agentline[hidden] { display: none; }
   .sheet .btn { height: 40px; padding: 0 16px; }
   .sheet .btn.quiet { background: none; color: var(--fg); }
@@ -3961,30 +4165,31 @@
           <svg class="i" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
         </button>
         </div>
-        <!-- SEARCH (AC-188): a row that BECOMES the search field when pressed.
-             The matching stays the daemon's `?q=`; the field is the same
-             `#chatSearch`, shown while it is focused or holds a query. -->
-        <button type="button" class="srow" id="searchRow" aria-controls="chatSearch">
+        <!-- SEARCH opens the command palette, as Ctrl+K does
+             (docs/command-palette.md AC-895). -->
+        <button type="button" class="srow" id="searchRow" aria-haspopup="dialog"
+                aria-controls="palette">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
           <span>Search</span>
         </button>
-        <div class="sb-search" id="searchBox" hidden>
-          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
-          <input type="search" id="chatSearch" autocomplete="off"
-                 spellcheck="false" placeholder="Search chats"
-                 aria-label="Search past conversations">
-        </div>
         <!-- LIBRARY: opens the one right panel on its Library tab (AC-699). -->
         <button type="button" class="srow" id="libraryBtn" aria-expanded="false"
                 aria-controls="libraryPanel">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v16H4zM10 4h4v16h-4z"></path><path d="m16 5 3.5-1 2.5 15.5-3.5.9z"></path></svg>
           <span>Library</span>
         </button>
+        <!-- THE TRANSLATOR (docs/live-translator.md 18.6.7, AC-826; mock A's
+             place). Drawn only while the daemon's served block says `on`
+             (`translator.js`, its one writer); a press starts a translator
+             chat in the project on screen and opens #trView. -->
+        <button type="button" class="srow" id="translatorBtn" hidden>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M8.5 4v2M6 6c.5 3 3 6 6 7M11 6c-.6 3-3 6.5-6 8"></path><path d="m13 20 4-9 4 9M14.4 17h5.2"></path></svg>
+          <span>Translator</span>
+        </button>
       </div>
 
       <div class="sb-scroll">
-        <!-- THE PROJECT TREE (AC-291), or the search's results while a query
-             is typed. `GET /api/chats` is the DAEMON's list; `app.js` draws
+        <!-- THE PROJECT TREE (AC-291). `GET /api/chats` is the DAEMON's list; `app.js` draws
              every row under the project it was born in -- grouping, never
              filtering (D-D1). The `+` adds a project. -->
         <div class="sb-head"><span id="chatsHead">Projects</span>
@@ -3997,7 +4202,6 @@
           </button>
         </div>
         <div id="chatList"></div>
-        <p class="sb-empty" id="chatsEmpty" hidden>nothing matched</p>
       </div>
 
       <!-- THE ACCOUNT ROW (AC-686). The chevron opens the account menu; the
@@ -4492,6 +4696,77 @@
     </div>
   </section>
 
+  <!-- THE TRANSLATOR VIEW (docs/live-translator.md 18.2, 18.6.7; the owner's
+       pick, web/mocks/translator-a.html). Built by `translator.js` from the
+       daemon's frames: the pairs (translation large in `--read`, the original
+       small), the live line (#trLive, one writer), the side buttons for the
+       NEXT phrase around the pill, redo on the last pair, typing, flip view
+       and the per-chat memory switch. The Tasks page's place in the column
+       and in the Escape order (AC-112); a whole screen on a phone. -->
+  <section id="trView" aria-label="Translator" data-tr="listening" hidden>
+    <div class="trhead">
+      <button type="button" class="ib" id="trClose" aria-label="Close the translator"
+              data-help="Close translator">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg>
+      </button>
+      <div id="trPair">
+        <div class="trlangs"><span id="trLangA"></span><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h15l-4-4M20 15H5l4 4"></path></svg><span id="trLangB"></span></div>
+        <div id="trWhere"></div>
+      </div>
+      <button type="button" class="ib" id="trFlip" aria-pressed="false"
+              aria-label="Flip view: turn the top half to the person across"
+              data-help="Flip view">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"></path><path d="m8 8 4-4 4 4M8 16l4 4 4-4"></path></svg>
+      </button>
+    </div>
+    <p id="trState" role="status" hidden></p>
+    <div class="trbody">
+      <div id="trList" role="log" aria-live="polite" aria-label="The conversation">
+        <div class="trnote">
+          <div class="t"><b id="trRememberName">Let memory learn from this chat</b><span id="trRememberSub"></span></div>
+          <button type="button" id="trRemember" role="switch" aria-checked="false"
+                  aria-labelledby="trRememberName"><span class="track"></span></button>
+        </div>
+        <div class="trheads" aria-hidden="true"><span id="trHeadA"></span><span id="trHeadB"></span></div>
+        <div id="trPairs">
+          <button type="button" id="trRedo" aria-label="Translate the last phrase the other way" hidden>
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h15l-4-4M20 15H5l4 4"></path></svg>
+            <span>Other way</span>
+          </button>
+        </div>
+        <article id="trLive" class="trpair live" hidden>
+          <div class="trwho"><span class="trdot"></span><span class="w"></span></div>
+          <div class="trorig"></div>
+          <div class="trtext"></div>
+        </article>
+        <div id="trFail" role="alert" hidden>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v6M12 16.5v.5"></path></svg>
+          <div class="msg"></div>
+          <div class="sub"></div>
+        </div>
+      </div>
+      <div class="trflip">
+        <section id="trTop" aria-label="For the person across"></section>
+        <section id="trBottom" aria-label="For you"></section>
+      </div>
+    </div>
+    <div class="trdock">
+      <div class="trctl">
+        <button type="button" class="trside" id="trSideA" aria-pressed="false"><span class="k">Next phrase</span><span class="l"></span></button>
+        <button type="button" id="trPill" aria-disabled="true"><span class="w"><span class="trdot"></span><span id="trPillWord"></span></span><span class="d" id="trPillDetail"></span></button>
+        <button type="button" class="trside r" id="trSideB" aria-pressed="false"><span class="k">Next phrase</span><span class="l"></span></button>
+      </div>
+      <form id="trForm">
+        <input id="trInput" autocomplete="off" enterkeyhint="send"
+               placeholder="Type to translate"
+               aria-label="Type a phrase to translate">
+        <button type="submit" class="trsend" aria-label="Translate" data-help="Translate">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"></path></svg>
+        </button>
+      </form>
+    </div>
+  </section>
+
   <!-- THE FILE EXPLORER (docs/file-explorer.md 3.3, AC-303..AC-315). READ-
        ONLY, built by `files.js`. On a desk it is `.app`'s third column,
        beside the conversation and under the header, open-or-shut from the
@@ -4721,7 +4996,7 @@
   </div>
 </dialog>
 
-<!-- KEYBOARD SHORTCUTS (AC-708): read-only. The six keys this page binds
+<!-- KEYBOARD SHORTCUTS (AC-708): read-only. The seven keys this page binds
      itself, then each project's chords as the DAEMON serves them
      (`GET /api/shortcuts`, filled on open by `paintKeys`) -- the page holds
      no chord table. Bound from a project's "..." menu, Set keys. -->
@@ -4736,6 +5011,7 @@
       <div><dt><kbd>Enter</kbd></dt><dd>Send the message</dd></div>
       <div><dt><kbd>Shift</kbd> <kbd>Enter</kbd></dt><dd>A new line in the message</dd></div>
       <div><dt><kbd>Esc</kbd></dt><dd>Close what is open, else stop Butler, else clear the box</dd></div>
+      <div><dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Search chats, recipes, projects and actions</dd></div>
       <div><dt><kbd>Ctrl</kbd> <kbd>B</kbd></dt><dd>Show or hide the sidebar</dd></div>
       <div><dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>E</kbd></dt><dd>Show or hide the files</dd></div>
       <div><dt><kbd>/</kbd></dt><dd>Recipes, at the start of the message box; search, in Settings</dd></div>
@@ -4745,6 +5021,27 @@
   </div>
 </dialog>
 
+<!-- THE COMMAND PALETTE (docs/command-palette.md AC-880..AC-895): Ctrl+K
+     and the sidebar's Search row. A modal of its own (`palette.js`), not a
+     `.sheet`: it hands focus to what it opens. Rows are drawn by the module
+     from the daemon's answers; the markup holds only the frame. -->
+<dialog class="pal" id="palette" aria-label="Search and commands">
+  <div class="palbar">
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+    <input type="text" id="palInput" autocomplete="off" spellcheck="false"
+           role="combobox" aria-expanded="true" aria-controls="palList"
+           aria-autocomplete="list"
+           placeholder="Search chats, recipes, projects and actions"
+           aria-label="Search chats, recipes, projects and actions">
+    <button type="button" id="palCancel">Cancel</button>
+  </div>
+  <div class="pallist" id="palList" role="listbox" aria-label="Results"></div>
+  <div class="palfoot">
+    <span><kbd>Enter</kbd> open, or put a recipe in the box</span>
+    <span><kbd>Shift</kbd> <kbd>Enter</kbd> run a recipe in a new chat</span>
+    <span><kbd>Esc</kbd> close</span>
+  </div>
+</dialog>
 <!-- RESTART BUTLER, CONFIRMED (the account menu's last row). Go runs the same
      `restartDaemon` the settings surface's own button does. -->
 <dialog class="sheet confirm" id="restartDlg" aria-labelledby="restartTitle"
@@ -4922,27 +5219,20 @@
 
 <div id="scrim" aria-hidden="true"></div>
 
-<!-- THE CONFIRM-TO-STOP GATE (docs/filing-and-pacing.md 1.7, phase 5).
-     A UI-LOCAL confirmation -- the spec's own words -- and NOT #askCard's
-     daemon-tracked question mechanism: nothing here is built from a
-     `question` frame, the daemon never learns this exists until the owner
-     presses "yes", and it gates exactly one client action, starting a new
-     chat where a project already holds a busy agent. Modal rather than
-     anchored like #projPop, because the "New chat" buttons live in
-     different places (the sidebar row, each project's "+ New chat") and the
-     question is the same regardless of which one asked it. app.js opens it
-     only when GET /api/shortcuts' own `busy` flag (computed daemon-side,
-     never guessed here, AC-41) says the target project is busy. Since Step
-     6c it is the confirms' one overlay shape (`dialog.sheet.confirm`, as
-     Restart): native modal, Escape and the backdrop close it as a "no". -->
-<dialog class="sheet confirm" id="stopConfirm" aria-labelledby="stopConfirmTitle"
-        aria-describedby="stopConfirmBody">
-  <h2 id="stopConfirmTitle">Stop the running agent?</h2>
-  <p id="stopConfirmBody"></p>
-  <p class="agentline" id="stopConfirmAgent" hidden></p>
+<!-- THE PROJECT-FULL NOTICE (docs/parallel-same-project.md AC-565). Shown
+     only when GET /api/shortcuts' own `full` flag (computed daemon-side,
+     never guessed here, AC-41) says the target project already runs
+     `project_agent_limit` agents. It stops NOTHING and starts nothing: the
+     new chat is simply not created. The confirms' overlay shape
+     (`dialog.sheet.confirm`, as Restart): native modal, Escape and the
+     backdrop close it. -->
+<dialog class="sheet confirm" id="fullNotice" aria-labelledby="fullNoticeTitle"
+        aria-describedby="fullNoticeBody">
+  <h2 id="fullNoticeTitle">This project is full</h2>
+  <p id="fullNoticeBody"></p>
+  <p class="agentline" id="fullNoticeAgents" hidden></p>
   <div class="sheet-acts">
-    <button type="button" class="btn quiet" id="stopConfirmCancel">Cancel</button>
-    <button type="button" class="btn primary" id="stopConfirmGo">Stop and start new chat</button>
+    <button type="button" class="btn primary" id="fullNoticeOk">OK</button>
   </div>
 </dialog>
 

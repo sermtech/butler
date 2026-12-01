@@ -135,7 +135,10 @@ def test_the_slash_picker_sees_enter_before_the_composer_sends(app, lib):
 
 
 def test_choosing_a_recipe_inserts_and_sends_nothing(app, lib):
-    body = _fn_body(lib, "choose")
+    # The slash picker's choice is `loadRecipe`, shared with the command
+    # palette's Enter (docs/command-palette.md CP-6).
+    assert "loadRecipe(r)" in _fn_body(lib, "choose")
+    body = _fn_body(lib, "loadRecipe")
     assert "env.insertText(" in body and "runInNewChat" not in body
     insert = _fn_body(app, "insertComposerText")
     assert "send(" not in insert and "sendTyped" not in insert

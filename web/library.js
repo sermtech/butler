@@ -1124,12 +1124,15 @@ export function mountLibrary(env) {
   });
 
   // ---- the recipe editor ------------------------------------------------- //
-  function openEditor(r, scope) {
+  // `text` starts a NEW recipe with that prompt: the palette's "Save message
+  // as recipe" (docs/command-palette.md CP-7). The daemon still checks it on
+  // Save.
+  function openEditor(r, scope, text) {
     recipe = r;
     editScope = scope || project || "global";
     $("recipeDlgTitle").textContent = r ? "Edit recipe" : "New recipe";
     $("recipeName").value = r ? r.name : "";
-    $("recipePrompt").value = r ? r.prompt : "";
+    $("recipePrompt").value = r ? r.prompt : (text || "");
     $("recipeErr").hidden = true;
     $("recipeDelete").hidden = !r;
     $("recipeScopeHere").textContent = rowName(editScope === "global" ? project : editScope)
@@ -1331,14 +1334,47 @@ export function mountLibrary(env) {
     if (!item) return;
     const r = item[0];
     closeSlash();
-    const pid = r.project === "global" ? project : r.project;
+    await loadRecipe(r);
+  }
+
+  // A GLOBAL recipe runs in the project on screen (AC-449).
+  function runsIn(r) { return r.project === "global" ? project : r.project; }
+
+  // PUT A RECIPE IN THE BOX, sending nothing (AC-450): the slash picker's
+  // choice and the palette's Enter (docs/command-palette.md CP-6) are this
+  // one function. A value to fill opens the values dialog first.
+  async function loadRecipe(r) {
     if (r.placeholders.some((p) => p.default == null)) {
-      openValues(r, "insert", env.composer(), pid);
+      openValues(r, "insert", env.composer(), runsIn(r));
       return;
     }
     try { env.insertText((await expand(r.id, {})).text); }
     catch (e) { env.showError(e.message); }
   }
+
+  // RUN A RECIPE IN A NEW CHAT: the Library's Run (AC-449), for the
+  // palette's Shift+Enter. The New chat button lends its word to the
+  // transient "starting..." the way the Library's own Run button does.
+  function runRecipe(r) {
+    return startRun(r, runsIn(r), document.getElementById("newChat"));
+  }
+
+  // The recipes the palette lists: the project on screen, then Global, as
+  // the slash picker lists them (a recipe with a `problem` cannot run).
+  // The held answer, else a read of its own -- never `load()`, whose
+  // sequence a concurrent `library` frame may supersede. A failed read
+  // throws the daemon's sentence.
+  async function recipeList() {
+    if (!project) throw new Error("No project is on screen.");
+    const got = doc || await api("GET", "/api/library?project="
+                                 + encodeURIComponent(project));
+    return [...got.recipes.project.map((r) => [r, rowName(project)]),
+            ...got.recipes.global.map((r) => [r, "Global"])]
+      .filter(([r]) => !r.problem);
+  }
+
+  // "New recipe" and "Save message as recipe" from the palette (CP-7).
+  function newRecipe(text) { openEditor(null, project, text); }
 
   env.composer().addEventListener("input", () => {
     if (slashQuery() === null) { if (slashOpen()) closeSlash(); return; }
@@ -1390,5 +1426,6 @@ export function mountLibrary(env) {
   $("libraryScrim").onclick = () => closeSheet();
 
   return { follow, rightChanged, toggle, paint, sheetOpen, closeSheet,
-           changed, slashOpen, closeSlash, shown: visible };
+           changed, slashOpen, closeSlash, shown: visible,
+           recipeList, loadRecipe, runRecipe, newRecipe };
 }

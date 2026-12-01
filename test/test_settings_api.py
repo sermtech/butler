@@ -524,7 +524,7 @@ def test_every_group_names_the_settings_section_it_is_listed_under(tmp_path):
     one it belongs to."""
     expected = {"listen": "voice", "stt": "voice", "turn": "voice",
                 "brain": "voice", "harness": "voice", "tts": "voice",
-                "identity": "you", "look": "you", "quiet": "you",
+                "translator": "voice", "identity": "you", "look": "you", "quiet": "you",
                 "notify": "connected", "triggers": "connected",
                 "whatsapp": "connected", "devices": "connected",
                 "access": "safety"}

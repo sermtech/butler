@@ -391,6 +391,52 @@ class EndWordEnd:
         return self._pattern.sub("", text.strip()).strip().rstrip(",;:") or ""
 
 
+# --------------------------------------------------------------------------- #
+# The live translator's phrase end (docs/live-translator.md 18.6.6, AC-843).
+# --------------------------------------------------------------------------- #
+#: `translator_pause` -> SmartTurnEnd's (first_check_ms, threshold,
+#: recheck_ms, max_wait_ms). quick [SPIKE DEFAULT, Quick preset]; balanced
+#: [MEASURED, S7 "defaults", live-translator.md 12.3]; patient [MEASURED, S7
+#: "Patient preset"].
+TRANSLATOR_PAUSE = {
+    "quick": (200, 0.50, 350, 1200),
+    "balanced": (300, 0.60, 450, 2000),
+    "patient": (500, 0.70, 600, 3000),
+}
+#: With no endpointer, plain silence of this long ends a phrase.
+TRANSLATOR_SILENCE_MS = {"quick": 400, "balanced": 600, "patient": 900}
+#: How much of the trailing silence the translator's Smart Turn scores
+#: [MEASURED, live-translator.md 12.2: with all the silence it fell to 0.03].
+SMART_TAIL_MS = 300
+
+
+class TranslatorTurnEnd(SmartTurnEnd):
+    """Smart Turn for an interpreted phrase: the speech plus at most
+    `SMART_TAIL_MS` of the silence after it, never the whole pause."""
+
+    def window(self, st: TurnState) -> bytes:
+        pcm = super().window(st)
+        cut = int(max(0.0, st.silence_ms - SMART_TAIL_MS) * BYTES_PER_MS)
+        cut -= cut % 2
+        return pcm[:max(0, len(pcm) - cut)] if cut else pcm
+
+
+def translator_policy(pause: str, endpointer) -> EndPolicy:
+    """The end policy of one translator capture, built fresh per turn like
+    `build`'s; with no endpointer it falls back to silence, loudly."""
+    if pause not in TRANSLATOR_PAUSE:
+        raise ValueError(f"unknown translator pause {pause!r}; known: "
+                         f"{sorted(TRANSLATOR_PAUSE)}")
+    if endpointer is None:
+        print("[butler] translator phrase end: no endpointer is wired; "
+              "falling back to plain silence")
+        return SilenceEnd(pause, silence_ms=TRANSLATOR_SILENCE_MS[pause])
+    first, threshold, recheck, max_wait = TRANSLATOR_PAUSE[pause]
+    return TranslatorTurnEnd(endpointer, threshold=threshold,
+                             first_check_ms=first, recheck_ms=recheck,
+                             max_wait_ms=max_wait)
+
+
 def build(mode: str, *, endpointer=None, patience: str = DEFAULT_PATIENCE,
           settings=None) -> EndPolicy:
     """Make the policy named by the server-side setting.

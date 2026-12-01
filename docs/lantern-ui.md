@@ -67,7 +67,7 @@ settings is the categorised sheet, and the probes prove it.
 | `#tasksPageBtn` | Account menu "Tasks and automations" | same |
 | `#settingsBtn` | Gear on the Account row (one press); account menu "Settings" | same |
 | `#headerMore` | Deleted | same |
-| `#chatSearch` | Sidebar row "Search" | same |
+| `#chatSearch` | Sidebar row "Search"; since 2026-11-10 the row opens the command palette and `#chatSearch` is deleted (`docs/command-palette.md` AC-895) | same |
 | Wave band (`#waveTop`, `#bandWord`) | Deleted. The composer's own border lights: blue hearing, amber thinking and speaking | Live words as a caption above the box; a waveform seam on the box's top edge |
 | `#liveLine` | Inside the box, under a "Hearing you" label; tentative words dim | Caption above the box |
 | `#errStrip` | One line above the composer: "Not connected. Anything you type is kept and sent when Butler is back. Details"; pill "Reconnecting" | same |

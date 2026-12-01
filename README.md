@@ -199,6 +199,8 @@ vendored). The model files and their licenses:
 - `web/models/hey_jarvis_v0.1.onnx`, `melspectrogram.onnx`,
   `embedding_model.onnx` (openWakeWord v0.5.1): CC BY-NC-SA 4.0,
   non-commercial.
+- `web/models/silero_vad_v5.onnx` (Silero VAD v5, the copy inside
+  @ricky0123/vad-web 0.0.31; the live translator's speech detector): MIT.
 - `web/ort18/ort.wasm.min.js`, `ort-wasm-simd.wasm`, `ort-wasm.wasm`
   (onnxruntime-web): MIT.
 

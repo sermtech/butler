@@ -184,7 +184,8 @@ def test_the_dialogs_close_in_their_own_capture_phase_and_take_escape_whole(
     assert "}, true);" in body and "e.target === dlg" in body
     assert "e.preventDefault()" in body
     assert "modal: (dlg, close) => modal(dlg, close)" in app
-    assert app.count("modal: (dlg, close) => modal(dlg, close)") == 2
+    # library, automations and the command palette (docs/command-palette.md)
+    assert app.count("modal: (dlg, close) => modal(dlg, close)") == 3
     code = _strip_comments(lib)
     assert 'env.modal($("recipeDlg"), ' in code
     assert 'env.modal($("recipeRunDlg"), ' in code
